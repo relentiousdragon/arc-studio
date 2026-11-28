@@ -1,4 +1,4 @@
-const MAX_NODE_POSITIONS = 50;
+export const MAX_NODE_POSITIONS = 500;
 const MAX_COORDINATE = 1_000_000;
 //
 export function normalizeNodePositions(value, limit = MAX_NODE_POSITIONS) {
