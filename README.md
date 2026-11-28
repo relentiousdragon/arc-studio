@@ -54,6 +54,8 @@ We currently do not take any donations at the moment.
 
 If you'd like to support the project in a another way, join the [ARC Studio Community Discord Server](https://discord.gg/FMv3T6XSyq).
 
+Please read the [Code of Conduct](CODE_OF_CONDUCT.md) before participating in ARC Studio spaces.
+
 ## Run it locally
 
 Requires Node.js 22 or newer
