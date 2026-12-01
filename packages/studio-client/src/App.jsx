@@ -301,6 +301,7 @@ const DEFAULT_SETTINGS = {
   snapshotRetentionHours: 12,
   uiSounds: false,
   autoResizeDockOnScroll: true,
+  showWorkspaceLatencyInStatusBar: true,
   desktopNotifications: true,
   autoUpdateChecks: true,
   compactContextMenus: false,
@@ -10173,14 +10174,12 @@ export function App() {
             )}
           </div>
           <div className={`canvas-context-label ${!activeGraph ? 'is-no-graph' : graphValidation.errors.length ? 'has-validation-errors' : graphValidation.warnings.length ? 'has-validation-warnings' : 'is-validation-ready'}`}>
-            {externalCollaborativeWorkspace && collaborationSocketStatus === 'connected' && Number.isFinite(collaborationLatencyMs) && <span className={`collaboration-connection is-latency latency-${collaborationLatencyMs < 100 ? 'good' : collaborationLatencyMs < 250 ? 'moderate' : collaborationLatencyMs < 500 ? 'high' : 'poor'}`} role="status" aria-label={`Workspace round trip ${collaborationLatencyMs} ms`} title="Round trip to workspace">{collaborationLatencyMs} ms</span>}
+            {settings.showWorkspaceLatencyInStatusBar !== false && externalCollaborativeWorkspace && collaborationSocketStatus === 'connected' && Number.isFinite(collaborationLatencyMs) && <span className={`collaboration-connection is-latency latency-${collaborationLatencyMs < 100 ? 'good' : collaborationLatencyMs < 250 ? 'moderate' : collaborationLatencyMs < 500 ? 'high' : 'poor'}`} role="status" aria-label={`Workspace round trip ${collaborationLatencyMs} ms`} title="Round trip to workspace">{collaborationLatencyMs} ms</span>}
             <span className="canvas-context-summary">{activeGraph ? <>
               {activeNodes.length} nodes <span className="context-separator">·</span> {activeConnections.length} connections
               {activeGraph.enabled === false && <><span className="context-separator">·</span><span className="canvas-disabled-status" role="status">Disabled</span></>}
-              <span className="context-separator">·</span> {graphValidation.errors.length || graphValidation.warnings.length
-                ? <button type="button" className="canvas-context-validation" onClick={handleValidateGraph} aria-label={`Open graph review with ${graphValidation.errors.length ? `${graphValidation.errors.length} issues` : `${graphValidation.warnings.length} warnings`}`}>{graphValidation.errors.length ? `${graphValidation.errors.length} issues` : 'Review'}</button>
-                : 'Ready'}</>
-              : 'Open a graph to run checks.'}</span>
+              {(graphValidation.errors.length || graphValidation.warnings.length) > 0 && <><span className="context-separator">·</span><button type="button" className="canvas-context-validation" onClick={handleValidateGraph} aria-label={`Open graph review with ${graphValidation.errors.length ? `${graphValidation.errors.length} issues` : `${graphValidation.warnings.length} warnings`}`}>{graphValidation.errors.length ? `${graphValidation.errors.length} issues` : 'Review'}</button></>}
+            </> : 'Open a graph to run checks.'}</span>
             {(!desktopMode || !localDesktopWorkspace) && collaborationSocketStatus !== 'connected' && <span className={`collaboration-connection is-reconnecting ${collaborationSocketStatus === 'blocked' ? 'is-blocked' : ''}`} role="status" aria-live="polite">{collaborationSocketStatus === 'incompatible' ? `Update ARC Studio to ${minimumRequiredClientVersion} or newer to connect.` : collaborationSocketStatus === 'blocked' ? 'This client is not allowed by the workspace owner.' : 'Connecting…'}</span>}
             {activeGraph && (!desktopMode || !localDesktopWorkspace) && collaborationSocketStatus === 'connected' && collaborationConnectionFlaky && <span className="collaboration-connection is-flaky" role="status" aria-live="polite">Flaky connection</span>}
             {activeGraph && collaborators.length > 0 && <span className="canvas-collaborators" title={collaborators.slice(0, 8).map((person) => person.username).concat(collaborators.length > 8 ? [`…and ${collaborators.length - 8} more`] : []).join('\n')}><span className="context-separator">·</span> {collaborators.slice(0, 2).map((person) => person.username).join(', ')}{collaborators.length > 2 ? ` …and ${collaborators.length - 2} more` : ''}</span>}
