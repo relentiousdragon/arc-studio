@@ -10158,6 +10158,7 @@ export function App() {
                 />
               );
             })}
+            {(!desktopMode || !localDesktopWorkspace) && collaborationSocketStatus !== 'connected' && <div className="canvas-connection-dim-overlay" aria-hidden="true" />}
             {(loadingGraphIds.includes(activeTabId) || (!workspaceHydrated && Boolean(authToken) && !needsSetup)) && (
               <div className="canvas-graph-loading-overlay" role="status" aria-live="polite">
                 <span className="canvas-graph-loading-text">Loading {activeGraph?.name || 'graph'}...</span>
