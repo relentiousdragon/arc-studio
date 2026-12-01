@@ -272,9 +272,16 @@ export class ProjectMediaStore {
     const assets = this.list();
     const removed = assets.find((asset) => asset.id === id);
     if (!removed) return false;
-    for (const name of ['graphs.json', 'embeds.json', 'graph-library.json']) {
+    const graphDirectory = path.join(path.dirname(this.filePath), 'graphs');
+    const graphFiles = [];
+    try {
+      for (const entry of fs.readdirSync(graphDirectory, { withFileTypes: true })) {
+        if (entry.isFile() && /^[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(entry.name)) graphFiles.push(path.join(graphDirectory, entry.name));
+      }
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    for (const filename of [...['graphs.json', 'embeds.json', 'graph-library.json'].map((name) => path.join(path.dirname(this.filePath), name)), ...graphFiles]) {
       try {
-        const value = JSON.parse(fs.readFileSync(path.join(path.dirname(this.filePath), name), 'utf8'));
+        const value = JSON.parse(fs.readFileSync(filename, 'utf8'));
         const referencesAsset = (item, depth = 0) => {
           if (!item || typeof item !== 'object' || depth > 40) return false;
           if ((item.assetId === id || item.id === id) && item.filename === removed.filename) return true;
