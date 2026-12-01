@@ -1,15 +1,26 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getArcUiScale } from '../../core/uiScale.js';
 import { onPageBlur } from '../../core/pageFocus.js';
 import { getContrastTextColor } from '../../core/colorContrast.js';
 import { apiUrl } from '../../core/api.js';
+import { DEFAULT_SHORTCUTS, formatShortcut } from '../../core/shortcuts.js';
 import {
   AlertCircle, AlertTriangle, ArrowLeftRight, Check, BookmarkPlus, Calculator, CircleAlert, ChevronDown, CircleUserRound, Copy, Download, FilePlus2, LoaderCircle, LockKeyhole, LogOut, Pencil, Sparkles, Star,
   LockOpen, Play, Redo2, Save, Settings2, Square, Undo2, Users, WifiOff, X
 } from 'lucide-react';
 //
 const COLLABORATOR_COLORS = ['#63b3ed', '#f687b3', '#68d391', '#f6ad55', '#b794f4', '#4fd1c5', '#fc8181', '#90cdf4', '#fbd38d', '#9ae6b4'];
+function ShortcutHint({ action, shortcuts, platform }) {
+  const binding = shortcuts?.[action] ?? DEFAULT_SHORTCUTS[action];
+  if (!binding) return null;
+  const display = formatShortcut(binding, platform);
+  const keys = platform === 'macos'
+    ? display.match(/⌘|⌃|⌥|⇧|Backspace|Delete|Enter|Return|Escape|Esc|Space|Arrow(?:Up|Down|Left|Right)|F\d{1,2}|./g) || []
+    : display.split(/\s*\+\s*/).filter(Boolean);
+  return <span className="context-shortcut" data-shortcut={binding} aria-label={display}>{keys.map((key, index) => <kbd key={`${key}-${index}`}>{key}</kbd>)}</span>;
+}
+
 function getCollaboratorColor(userId) {
   let hash = 0;
   for (const char of String(userId || '')) hash = (hash * 31 + char.charCodeAt(0)) | 0;
@@ -17,7 +28,7 @@ function getCollaboratorColor(userId) {
 }
 export function TopBar({
   tabs = [], loadingGraphIds = [], isWorkspaceLoading = false, graphTabStatuses = new Map(), projectCollaborators = [], activeTabId, saveFeedbackGraphId, hideGraphSave = false, botStatus = 'DISCONNECTED', botProfile, currentUser, graphTemplates = [], defaultGraphId = 'tab_slash_help',
-  desktopMode = false, localWorkspace = false, workspaceLabel = '', activeProjectId = '', uploadProgress = null, shortcutPlatform = 'windows', canManageTeam = false,
+  desktopMode = false, localWorkspace = false, workspaceLabel = '', activeProjectId = '', activeProjectName = '', uploadProgress = null, shortcutPlatform = 'windows', shortcuts = {}, canManageTeam = false,
   isLocked = false, onToggleLock, onSelectTab, onFollowCollaborator,
   onAddTab, onAddBlankGraph, onAddFunctionGraph, onNewEmbed, onUseTemplate, onCloseTab, onSaveGraph, onRenameGraph, onDuplicateGraph, onSetDefault, onOpenSettings, onOpenUsers, onLogout,
   onOpenBotSettings, onStartBot, onStopBot, onUndo, onRedo, canUndo = false, canRedo = false, onValidate, validationStatus = 'warning', validationErrors = 0, validationWarnings = 0, onSwitchWorkspace, networkOnline = true, appUpdate = null, downloadedUpdateReady = null, updateInstalling = false, serverUpdateAvailable = false, onOpenStudioUpdate
@@ -27,27 +38,34 @@ export function TopBar({
   const [brandExpanded, setBrandExpanded] = useState(true);
   const tabMenuRef = useRef(null);
   const newGraphMenuRef = useRef(null);
+  const startupTabFocusRef = useRef(true);
   const uiScale = getArcUiScale();
   const shortcutModifier = shortcutPlatform === 'macos' ? '⌘' : 'Ctrl';
   const redoShortcut = shortcutPlatform === 'macos' ? `${shortcutModifier} + Shift + Z` : `${shortcutModifier} + Y`;
-  const toggleWindowMaximize = () => {
-    const invoke = window.__TAURI_INTERNALS__?.invoke;
-    if (desktopMode && typeof invoke === 'function') {
-      invoke('plugin:window|toggle_maximize', { label: 'main' }).catch(() => {});
-    }
-  };
-  const startWindowDragging = (event) => {
-    if (!desktopMode || event.button !== 0) return;
-    if (event.target.closest('button, input, a, select, textarea, [role="tab"], [role="menu"], .profile-menu, .graph-context-menu')) return;
-    const invoke = window.__TAURI_INTERNALS__?.invoke;
-    if (typeof invoke === 'function') invoke('plugin:window|start_dragging', { label: 'main' }).catch(() => {});
-  };
-  const handleTopbarDoubleClick = (event) => {
-    if (event.target.closest('button, input, a, select, textarea, [role="tab"], [role="menu"]')) return;
-    toggleWindowMaximize();
-  };
   const connected = botStatus === 'ONLINE';
   const statusLabel = connected ? 'Connected' : botStatus === 'CONNECTING' ? 'Connecting' : botStatus === 'ERROR' ? 'Error' : 'Offline';
+
+  useLayoutEffect(() => {
+    const noteUserNavigation = (event) => {
+      if (event.type === 'pointerdown' || event.key === 'Tab') startupTabFocusRef.current = false;
+    };
+    const clearUnexpectedTabFocus = (event) => {
+      const target = event.target;
+      if (!startupTabFocusRef.current || !(target instanceof HTMLElement) || !target.matches('.graph-tab-select[role="tab"]')) return;
+      requestAnimationFrame(() => {
+        if (startupTabFocusRef.current && target.isConnected && document.activeElement === target) target.blur();
+      });
+    };
+    window.addEventListener('keydown', noteUserNavigation, true);
+    window.addEventListener('pointerdown', noteUserNavigation, true);
+    document.addEventListener('focusin', clearUnexpectedTabFocus, true);
+    clearUnexpectedTabFocus({ target: document.activeElement });
+    return () => {
+      window.removeEventListener('keydown', noteUserNavigation, true);
+      window.removeEventListener('pointerdown', noteUserNavigation, true);
+      document.removeEventListener('focusin', clearUnexpectedTabFocus, true);
+    };
+  }, []);
   const checkLabel = validationStatus === 'error'
     ? `Check graph · ${validationErrors} issue${validationErrors === 1 ? '' : 's'}`
     : validationStatus === 'warning'
@@ -94,14 +112,14 @@ export function TopBar({
   }, [tabMenu, newGraphMenu]);
 
   return (
-    <header className="topbar" onMouseDown={startWindowDragging} onDoubleClick={handleTopbarDoubleClick}>
-      <div className={`brand-lockup ${brandExpanded ? 'is-expanded' : 'is-collapsed'}`}>
+    <header className="topbar">
+      {!desktopMode && <div className={`brand-lockup ${brandExpanded ? 'is-expanded' : 'is-collapsed'}`}>
         <div className="brand-mark"><img src="/arc.png" alt="" /></div>
         <span className="brand-name">ARC</span>
         <span className="brand-divider" />
         <span className="brand-product">Studio</span>
         {workspaceLabel && <span className="desktop-workspace-label">{workspaceLabel}</span>}
-      </div>
+      </div>}
 
       <div className={`graph-tabs${desktopMode ? ' is-desktop' : ''}`} role="tablist" aria-label="Graphs" onWheel={(event) => {
         if (!desktopMode || event.ctrlKey || event.deltaX || !event.deltaY) return;
@@ -150,8 +168,8 @@ export function TopBar({
       </div>
 
       {newGraphMenu && createPortal(<div ref={newGraphMenuRef} className="graph-context-menu new-graph-context-menu" style={{ left: newGraphMenu.x, top: newGraphMenu.y, transform: `scale(${uiScale})`, transformOrigin: 'top left' }} onPointerDown={(event) => event.stopPropagation()}>
-        <button disabled={isWorkspaceLoading} onClick={() => { onAddTab?.(); setNewGraphMenu(null); }}><FilePlus2 size={14} /> New graph</button>
-        <button disabled={isWorkspaceLoading} onClick={() => { onAddBlankGraph?.(); setNewGraphMenu(null); }}><FilePlus2 size={14} /> Create new blank graph</button>
+        <button disabled={isWorkspaceLoading} onClick={() => { onAddTab?.(); setNewGraphMenu(null); }}><FilePlus2 size={14} /> New graph <ShortcutHint action="newGraph" shortcuts={shortcuts} platform={shortcutPlatform} /></button>
+        <button disabled={isWorkspaceLoading} onClick={() => { onAddBlankGraph?.(); setNewGraphMenu(null); }}><FilePlus2 size={14} /> Create new blank graph <ShortcutHint action="newBlankGraph" shortcuts={shortcuts} platform={shortcutPlatform} /></button>
         <button disabled={isWorkspaceLoading} onClick={() => { onAddFunctionGraph?.(); setNewGraphMenu(null); }}><Calculator size={14} /> New function graph</button>
         <button onClick={() => { onNewEmbed?.(); setNewGraphMenu(null); }}><Sparkles size={14} /> New embed graph</button>
         {graphTemplates.length > 0 && <>
@@ -161,7 +179,7 @@ export function TopBar({
       </div>, document.body)}
 
       {tabMenu && createPortal(<div ref={tabMenuRef} className="graph-context-menu tab-context-menu" style={{ left: tabMenu.x, top: tabMenu.y, transform: `scale(${uiScale})`, transformOrigin: 'top left' }} onPointerDown={(event) => event.stopPropagation()}>
-        {desktopMode && (graphTabStatuses.get(tabMenu.tab.id)?.unsaved ?? Boolean(tabMenu.tab.isDirty)) && <button onClick={() => { onSaveGraph?.(tabMenu.tab); setTabMenu(null); }}><Save size={14} /> Save graph</button>}
+        {desktopMode && (graphTabStatuses.get(tabMenu.tab.id)?.unsaved ?? Boolean(tabMenu.tab.isDirty)) && <button onClick={() => { onSaveGraph?.(tabMenu.tab); setTabMenu(null); }}><Save size={14} /> Save graph <ShortcutHint action="saveGraph" shortcuts={shortcuts} platform={shortcutPlatform} /></button>}
         <button onClick={() => { onRenameGraph?.(tabMenu.tab); setTabMenu(null); }}><Pencil size={14} /> Rename graph</button>
         <button onClick={() => { onDuplicateGraph?.(tabMenu.tab); setTabMenu(null); }}><Copy size={14} /> Duplicate graph</button>
         <button onClick={() => { onSetDefault?.(tabMenu.tab); setTabMenu(null); }}><Star size={14} fill={defaultGraphId === tabMenu.tab.id ? 'currentColor' : 'none'} /> {defaultGraphId === tabMenu.tab.id ? 'Default for new graphs' : 'Set as new graph default'}</button>
