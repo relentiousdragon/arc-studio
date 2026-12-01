@@ -275,6 +275,12 @@ export function evaluateTemplateExpression(source, resolveSlot, options = {}) {
   try { const tree = parse(source.trim()); return evaluate(tree, resolveSlot, options); } catch { return { found: false, value: undefined }; }
 }
 
+export function evaluateMathExpression(source) {
+  const result = evaluateTemplateExpression(String(source ?? ''), () => undefined);
+  if (!result.found || typeof result.value !== 'number' || !Number.isFinite(result.value)) throw new Error('Invalid math expression.');
+  return result.value;
+}
+
 export function applyTemplateTransforms(value, transforms = []) {
   let result = value;
   for (const source of transforms) {
