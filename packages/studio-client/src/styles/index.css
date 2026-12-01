@@ -22382,6 +22382,51 @@ a.embed-preview-title:hover {
   margin-top: 10px;
 }
 
+.validation-item-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.validation-item-group-toggle {
+  width: 100%;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.validation-item-group-toggle > span {
+  flex: 1;
+}
+
+.validation-item-group-toggle > b {
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  color: var(--text-secondary);
+  background: var(--panel-hover);
+  font-size: calc((8px) * var(--arc-font-scale, 1));
+  text-align: center;
+}
+
+.validation-item-group-children {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-left: 14px;
+}
+
+.validation-item-group-children .validation-item {
+  background: var(--panel-hover);
+}
+
+.validation-item-group-children small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: calc((8px) * var(--arc-font-scale, 1));
+}
+
 .export-preflight-summary {
   display: flex;
   flex-direction: column;
