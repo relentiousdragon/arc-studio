@@ -257,22 +257,38 @@ function archivePayload(payload, sourceFiles) {
   }
   const entries = [];
   const locations = [];
-  const packagedPayload = collectArchiveAttachments(payload, sourceFiles, entries, locations);
-  return { entries, locations, packagedPayload };
+  const graphFiles = [];
+  let packagedPayload;
+  if (payload.format === 'arc-project' && payload.files && typeof payload.files === 'object') {
+    const content = structuredClone(payload);
+    for (const [name, graph] of Object.entries(payload.files)) {
+      if (!/^graphs\/[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(name)) continue;
+      const id = name.slice('graphs/'.length, -'.arcgraph'.length);
+      if (!graph || graph.id !== id || !Array.isArray(graph.nodes) || !Array.isArray(graph.connections)) throw new TypeError(`Project graph ${id} is invalid.`);
+      delete content.files[name];
+      const packagedGraph = collectArchiveAttachments(graph, sourceFiles, entries, locations);
+      graphFiles.push({ name, bytes: Buffer.from(JSON.stringify(packagedGraph)) });
+    }
+    packagedPayload = collectArchiveAttachments(content, sourceFiles, entries, locations);
+  } else packagedPayload = collectArchiveAttachments(payload, sourceFiles, entries, locations);
+  return { entries, locations, packagedPayload, graphFiles };
 }
 
 export async function createArcArchiveStream(payload, sourceFiles = new Map()) {
-  const { entries: attachments, locations, packagedPayload } = archivePayload(payload, sourceFiles);
+  const { entries: attachments, locations, packagedPayload, graphFiles } = archivePayload(payload, sourceFiles);
   const manifestAttachments = await prepareAttachments(locations);
+  const manifestGraphs = graphFiles.map(({ name, bytes }) => ({ name, sha256: createHash('sha256').update(bytes).digest('hex') }));
   const contentBytes = Buffer.from(JSON.stringify(packagedPayload));
   const manifest = {
     format: 'arc-archive', version: 1, contentType: payload.format, attachments: manifestAttachments,
+    ...(manifestGraphs.length ? { graphs: manifestGraphs } : {}),
     contentSha256: createHash('sha256').update(contentBytes).digest('hex')
   };
   const manifestBytes = Buffer.from(JSON.stringify(manifest));
   const zipEntries = [
     { name: 'manifest.json', source: { bytes: manifestBytes } },
     { name: 'content.json', source: { bytes: contentBytes } },
+    ...graphFiles.map(({ name, bytes }) => ({ name, source: { bytes } })),
     ...attachments
   ];
   return Readable.from(zipChunks(zipEntries), { objectMode: false });
