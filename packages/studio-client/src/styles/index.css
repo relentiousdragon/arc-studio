@@ -8103,6 +8103,10 @@ body.is-resizing-sidebar .slash-command-studio {
   color: var(--line-strong);
 }
 
+.canvas-context-summary {
+  white-space: nowrap;
+}
+
 .canvas-disabled-status {
   color: var(--warning, #f2b84b);
   font-weight: 600;
@@ -16991,7 +16995,6 @@ body:has(.control-dock.is-resizing) .canvas-collaborator-navigation-layer {
 .context-menu-heading {
   display: flex;
   align-items: center;
-  gap: 7px;
   min-height: 25px;
   padding: 5px 8px 1px;
   border-top: 1px solid var(--line-soft);
@@ -22931,8 +22934,24 @@ a.embed-preview-title:hover {
 }
 
 .canvas-context-label .collaboration-connection.is-latency {
-  color: var(--text-secondary);
+  margin-right: 10px;
   font-variant-numeric: tabular-nums;
+}
+
+.canvas-context-label .collaboration-connection.is-latency.latency-good {
+  color: #34d399;
+}
+
+.canvas-context-label .collaboration-connection.is-latency.latency-moderate {
+  color: #facc15;
+}
+
+.canvas-context-label .collaboration-connection.is-latency.latency-high {
+  color: #fb923c;
+}
+
+.canvas-context-label .collaboration-connection.is-latency.latency-poor {
+  color: #f87171;
 }
 
 .canvas-chat-bubble-layer {
