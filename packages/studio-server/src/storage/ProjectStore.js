@@ -13,6 +13,7 @@ import { ProjectMediaStore } from '../engine/ProjectMediaStore.js';
 const registryPath = path.join(dataDir, 'projects.json');
 const projectRoot = path.resolve(process.env.ARC_PROJECTS_DIR?.trim() || path.join(dataDir, 'projects'));
 const projectFiles = ['graphs.json', 'graph-library.json', 'bot-config.json', 'statistics.json', 'embeds.json', 'project-variables.json', 'media-assets.json'];
+const nonGraphProjectFiles = projectFiles.filter((filename) => filename !== 'graphs.json');
 const DEFAULT_MAX_PROJECTS = 10;
 const PROJECT_EXPORT_KDF = Object.freeze({ N: 131072, r: 8, p: 1 });
 const PROJECT_EXPORT_AAD = 'arc-studio-encrypted-project-v1';
@@ -142,6 +143,73 @@ function migrateLegacyProjectFiles(destination) {
     }
     fs.rmSync(source);
   }
+}
+
+function readProjectGraphs(directory) {
+  const graphDirectory = path.join(directory, 'graphs');
+  const graphs = [];
+  let deletedIds = [];
+  try {
+    const entries = fs.readdirSync(graphDirectory, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(entry.name)) continue;
+      const graph = JSON.parse(fs.readFileSync(path.join(graphDirectory, entry.name), 'utf8'));
+      if (graph && typeof graph.id === 'string' && `${graph.id}.arcgraph` === entry.name && Array.isArray(graph.nodes) && Array.isArray(graph.connections)) graphs.push(graph);
+    }
+    try {
+      const index = JSON.parse(fs.readFileSync(path.join(graphDirectory, 'index.json'), 'utf8'));
+      if (Array.isArray(index.deletedIds)) deletedIds = index.deletedIds.filter((id) => typeof id === 'string');
+    } catch {}
+  } catch {}
+  if (graphs.length || fs.existsSync(graphDirectory)) return { graphs, deletedIds };
+  try {
+    const stored = JSON.parse(fs.readFileSync(path.join(directory, 'graphs.json'), 'utf8'));
+    return { graphs: Array.isArray(stored) ? stored : Array.isArray(stored.graphs) ? stored.graphs : [], deletedIds: Array.isArray(stored.deletedIds) ? stored.deletedIds : [] };
+  } catch { return { graphs: [], deletedIds: [] }; }
+}
+
+function separateGraphFiles(files) {
+  const stored = files['graphs.json'];
+  const graphs = Array.isArray(stored) ? stored : Array.isArray(stored?.graphs) ? stored.graphs : [];
+  const deletedIds = Array.isArray(stored?.deletedIds) ? stored.deletedIds : [];
+  delete files['graphs.json'];
+  for (const graph of graphs) {
+    if (!graph || typeof graph.id !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(graph.id)) throw new TypeError('A project graph has an invalid file ID.');
+    files[`graphs/${graph.id}.arcgraph`] = graph;
+  }
+  if (deletedIds.length) files['graphs/index.json'] = { deletedIds };
+}
+
+function installGraphFiles(directory, files) {
+  let graphEntries = Object.entries(files).filter(([filename]) => /^graphs\/[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(filename));
+  let index = files['graphs/index.json'];
+  if (serverConfig.desktopMode && !graphEntries.length && index === undefined && Object.hasOwn(files, 'graphs.json')) {
+    const stored = files['graphs.json'];
+    const legacyGraphs = Array.isArray(stored) ? stored : Array.isArray(stored?.graphs) ? stored.graphs : [];
+    graphEntries = legacyGraphs.map((graph) => [`graphs/${graph?.id}.arcgraph`, graph]);
+    if (Array.isArray(stored?.deletedIds)) index = { deletedIds: stored.deletedIds };
+  }
+  if (!graphEntries.length && index === undefined) return false;
+  const graphs = [];
+  for (const [filename, graph] of graphEntries) {
+    const id = filename.slice('graphs/'.length, -'.arcgraph'.length);
+    if (!graph || typeof graph.id !== 'string' || graph.id !== id || !Array.isArray(graph.nodes) || !Array.isArray(graph.connections)) throw new TypeError(`Project graph ${id} is invalid.`);
+    graphs.push(graph);
+  }
+  if (index !== undefined && (!index || typeof index !== 'object' || !Array.isArray(index.deletedIds))) throw new TypeError('The project graph index is invalid.');
+  if (!serverConfig.desktopMode) {
+    fs.writeFileSync(path.join(directory, 'graphs.json'), JSON.stringify({ graphs, deletedIds: index?.deletedIds || [] }, null, 2), { mode: 0o600 });
+    return true;
+  }
+  const graphDirectory = path.join(directory, 'graphs');
+  fs.mkdirSync(graphDirectory, { recursive: true, mode: 0o700 });
+  for (const [filename, graph] of graphEntries) {
+    const id = filename.slice('graphs/'.length, -'.arcgraph'.length);
+    fs.writeFileSync(path.join(graphDirectory, `${id}.arcgraph`), JSON.stringify(graph, null, 2), { mode: 0o600 });
+  }
+  fs.writeFileSync(path.join(graphDirectory, 'index.json'), JSON.stringify({ deletedIds: index?.deletedIds || [] }, null, 2), { mode: 0o600 });
+  try { fs.rmSync(path.join(directory, 'graphs.json'), { force: true }); } catch {}
+  return true;
 }
 
 export class ProjectStore {
@@ -354,14 +422,20 @@ export class ProjectStore {
     return value;
   }
 
-  exportProject(id, { includeSecrets = false, secretValueResolver = null, pluginRequirements = [], includeMediaData = true, mediaAssets = null } = {}) {
+  getProjectGraphs(id) {
+    return readProjectGraphs(this.directory(id));
+  }
+
+  exportProject(id, { includeSecrets = false, secretValueResolver = null, pluginRequirements = [], includeMediaData = true, mediaAssets = null, separateGraphFiles = false } = {}) {
     const project = this.projects.find((item) => item.id === id);
     if (!project) throw new Error('That project no longer exists.');
     const files = {};
-    for (const filename of projectFiles) {
+    for (const filename of nonGraphProjectFiles) {
       try { files[filename] = JSON.parse(fs.readFileSync(path.join(this.directory(id), filename), 'utf8')); }
-      catch { files[filename] = filename === 'graphs.json' ? { graphs: [], deletedIds: [] } : filename === 'graph-library.json' ? { templates: [], snapshots: [] } : ['embeds.json', 'project-variables.json', 'media-assets.json'].includes(filename) ? [] : {}; }
+      catch { files[filename] = filename === 'graph-library.json' ? { templates: [], snapshots: [] } : ['embeds.json', 'project-variables.json', 'media-assets.json'].includes(filename) ? [] : {}; }
     }
+    const graphStore = readProjectGraphs(this.directory(id));
+    files['graphs.json'] = { graphs: graphStore.graphs, deletedIds: graphStore.deletedIds };
     const mediaStore = new ProjectMediaStore(this.directory(id));
     files['media-assets.json'] = includeMediaData ? mediaStore.getAll() : Array.isArray(mediaAssets) ? mediaAssets : mediaStore.list();
     assertProjectDataDepth(files);
@@ -419,6 +493,7 @@ export class ProjectStore {
       || (botConfig && typeof botConfig === 'object' && Object.keys(botConfig).length > 0)) sensitiveCount += 1;
     exportedFiles['bot-config.json'] = {};
     const exportedProject = { format: 'arc-project', version: 1, project: { name: project.name, exportedAt: new Date().toISOString(), createdWithVersion: currentArcStudioVersion }, files: exportedFiles, ...(pluginRequirements.length ? { plugins: pluginRequirements } : {}), sensitiveData: includeSecrets ? undefined : { omittedFields: sensitiveCount } };
+    if (separateGraphFiles) splitGraphFiles(exportedProject.files);
     assertProjectDataDepth(exportedProject);
     return includeMediaData ? withIntegrity(exportedProject) : exportedProject;
   }
@@ -428,7 +503,7 @@ export class ProjectStore {
   }
 
   async exportProjectArchive(id, { password = '', ...options } = {}) {
-    const bundle = this.exportProject(id, options);
+    const bundle = this.exportProject(id, { ...options, separateGraphFiles: !password });
     if (!password) return createArcArchive(bundle);
     const envelope = await encryptProjectBundle(bundle, password);
     return createArcArchive(envelope);
@@ -437,7 +512,7 @@ export class ProjectStore {
   async exportProjectArchiveStream(id, { password = '', ...options } = {}) {
     const mediaStore = new ProjectMediaStore(this.directory(id));
     const mediaAssets = await mediaStore.listAsync();
-    const bundle = this.exportProject(id, { ...options, includeMediaData: false, mediaAssets });
+    const bundle = this.exportProject(id, { ...options, includeMediaData: false, mediaAssets, separateGraphFiles: !password });
     const sourceFiles = new Map();
     for (const asset of bundle.files['media-assets.json']) {
       const name = `attachments/${asset.id}.bin`;
@@ -488,12 +563,15 @@ export class ProjectStore {
     const destination = this.directory(project.id);
     fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
     try {
+      const hasSeparateGraphs = Object.keys(bundle.files).some((filename) => /^graphs\/[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(filename));
       for (const filename of projectFiles) {
+        if (filename === 'graphs.json' && hasSeparateGraphs) continue;
         if (!Object.prototype.hasOwnProperty.call(bundle.files, filename)) continue;
         if (filename === 'media-assets.json') continue;
         const content = JSON.stringify(bundle.files[filename], null, 2);
         fs.writeFileSync(path.join(destination, filename), content, { mode: 0o600 });
       }
+      installGraphFiles(destination, bundle.files);
       new ProjectMediaStore(destination).importAssets(bundle.files['media-assets.json'] || []);
       this.projects.push(project);
       this.persist();
@@ -545,12 +623,15 @@ export class ProjectStore {
     const destination = this.directory(project.id);
     fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
     try {
+      const hasSeparateGraphs = Object.keys(bundle.files).some((filename) => /^graphs\/[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(filename));
       for (const filename of projectFiles) {
         if (signal?.aborted) throw signal.reason || new Error('Project import cancelled.');
+        if (filename === 'graphs.json' && hasSeparateGraphs) continue;
         if (!Object.prototype.hasOwnProperty.call(bundle.files, filename) || filename === 'media-assets.json') continue;
         const content = JSON.stringify(bundle.files[filename], null, 2);
         fs.writeFileSync(path.join(destination, filename), content, { mode: 0o600 });
       }
+      installGraphFiles(destination, bundle.files);
       await new ProjectMediaStore(destination).importArchiveAssets(bundle.files['media-assets.json'] || [], mediaSources, { signal });
       if (signal?.aborted) throw signal.reason || new Error('Project import cancelled.');
       this.projects.push(project);
