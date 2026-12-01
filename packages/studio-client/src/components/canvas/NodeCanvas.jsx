@@ -41,7 +41,7 @@ const AUTO_REDUCED_GRAPH_WIRE_LIMIT = 10;
 const AUTO_GRAPH_WIRE_LIMIT = 20;
 const QUALITY_GRAPH_WIRE_LIMIT = 30;
 const FANOUT_WIRE_OPACITIES = [0.48, 0.62, 0.76];
-const CANVAS_SCROLLABLE_SELECTOR = 'textarea, .canvas-tag-group-members, .canvas-timeline-list, .node-attachment-list, .embed-config, .embed-node-builder, [data-canvas-scroll]';
+const CANVAS_SCROLLABLE_SELECTOR = 'textarea, .canvas-tag-group-members, .canvas-timeline-list, .node-attachment-list, .embed-config, .embed-node-builder, .property-suggest-menu, .attachment-url-suggestions, [data-canvas-scroll]';
 const NODE_CULL_OVERSCAN_MIN = 520;
 const NODE_CULL_OVERSCAN_MAX = 1120;
 const ZOOM_CULL_BUFFER = 420;
@@ -570,6 +570,7 @@ export function NodeCanvas({
   const canvasWorldRef = useRef(null);
   const autoPanFrameTimeRef = useRef(0);
   const wheelPanTimerRef = useRef(0);
+  const wheelPanGestureActiveRef = useRef(false);
   const wheelPanFrameRef = useRef(0);
   const wheelPanDeltaRef = useRef({ x: 0, y: 0 });
   const wheelZoomTimerRef = useRef(0);
@@ -1466,19 +1467,23 @@ export function NodeCanvas({
     const container = containerRef.current;
     if (!container) return undefined;
     const onWheel = (event) => {
+      const continueCanvasPan = wheelPanGestureActiveRef.current
+        && !event.ctrlKey
+        && !event.metaKey
+        && !(settings.zoomCanvasWithScroll && !event.shiftKey);
       if (Date.now() < Number(window.__arcDockWheelGuardUntil || 0)) {
         event.preventDefault();
         return;
       }
       const menuOpen = Boolean(document.querySelector('.canvas-context-menu, .arc-dropdown.is-open'));
-      if (menuOpen) {
+      if (menuOpen && !continueCanvasPan) {
         if (event.target instanceof Element && event.target.closest('.arc-dropdown')) return;
         event.preventDefault();
         return;
       }
       const target = event.target instanceof Element ? event.target : null;
       const chatHistory = target?.closest('.canvas-chat-feed.is-history');
-      if (chatHistory) {
+      if (chatHistory && !continueCanvasPan) {
         const canScroll = event.deltaY < 0
           ? chatHistory.scrollTop > 0
           : event.deltaY > 0 && chatHistory.scrollTop + chatHistory.clientHeight < chatHistory.scrollHeight - 1;
@@ -1486,7 +1491,7 @@ export function NodeCanvas({
         event.preventDefault();
         return;
       }
-      if (target?.closest(CANVAS_SCROLLABLE_SELECTOR)) {
+      if (target?.closest(CANVAS_SCROLLABLE_SELECTOR) && !continueCanvasPan) {
         let scrollArea = target;
         while (scrollArea && scrollArea !== container) {
           if (scrollArea.matches?.(CANVAS_SCROLLABLE_SELECTOR)) {
@@ -1505,7 +1510,7 @@ export function NodeCanvas({
           scrollArea = scrollArea.parentElement;
         }
       }
-      if (textInputPopupOpen()) {
+      if (textInputPopupOpen() && !continueCanvasPan) {
         event.preventDefault();
         return;
       }
@@ -1520,6 +1525,7 @@ export function NodeCanvas({
         scheduleWheelZoomPreview(event);
       } else if (event.shiftKey) {
         commitWheelZoomPreview();
+        wheelPanGestureActiveRef.current = true;
         const displayScale = getCanvasDisplayScale(container);
         wheelPanDeltaRef.current.x += event.deltaY / displayScale;
         if (!wheelPanFrameRef.current) wheelPanFrameRef.current = window.requestAnimationFrame(() => {
@@ -1534,10 +1540,12 @@ export function NodeCanvas({
         });
         window.clearTimeout(wheelPanTimerRef.current);
         wheelPanTimerRef.current = window.setTimeout(() => {
+          wheelPanGestureActiveRef.current = false;
           setIsWheelPanning(false);
         }, 140);
       } else {
         commitWheelZoomPreview();
+        wheelPanGestureActiveRef.current = true;
         const displayScale = getCanvasDisplayScale(container);
         wheelPanDeltaRef.current.x += event.deltaX / displayScale;
         wheelPanDeltaRef.current.y += event.deltaY / displayScale;
@@ -1553,6 +1561,7 @@ export function NodeCanvas({
         });
         window.clearTimeout(wheelPanTimerRef.current);
         wheelPanTimerRef.current = window.setTimeout(() => {
+          wheelPanGestureActiveRef.current = false;
           setIsWheelPanning(false);
         }, 140);
       }
@@ -1563,6 +1572,7 @@ export function NodeCanvas({
       commitWheelZoomPreview();
       window.clearTimeout(wheelPanTimerRef.current);
       window.clearTimeout(wheelZoomTimerRef.current);
+      wheelPanGestureActiveRef.current = false;
       if (wheelPanFrameRef.current) window.cancelAnimationFrame(wheelPanFrameRef.current);
       if (wheelZoomFrameRef.current) window.cancelAnimationFrame(wheelZoomFrameRef.current);
       wheelPanFrameRef.current = 0;
@@ -2706,10 +2716,7 @@ export function NodeCanvas({
       setDraggingNode((current) => current ? { ...current, deltaX: nextX - current.initialX, deltaY: nextY - current.initialY } : current);
       return;
     }
-    if (textInputPopupOpen() && (isPanning || touchPinchRef.current)) {
-      if (isPanning) setPan(viewportRef.current.pan);
-      setIsPanning(false);
-      rightPanOriginRef.current = null;
+    if (textInputPopupOpen() && touchPinchRef.current) {
       touchPinchRef.current = null;
       touchPointersRef.current.clear();
       return;
@@ -2735,7 +2742,7 @@ export function NodeCanvas({
         return;
       }
     }
-    if ((contextMenu || document.querySelector('.arc-dropdown.is-open, .canvas-context-menu')) && isPanning) {
+    if ((contextMenu || document.querySelector('.canvas-context-menu')) && isPanning) {
       setPan(viewportRef.current.pan);
       setIsPanning(false);
       rightPanOriginRef.current = null;
