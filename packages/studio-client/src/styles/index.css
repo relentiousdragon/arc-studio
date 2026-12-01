@@ -468,6 +468,14 @@ kbd {
   user-select: none;
 }
 
+.canvas-connection-dim-overlay {
+  position: absolute;
+  z-index: 22;
+  inset: 0;
+  background: rgb(0 0 0 / 12%);
+  pointer-events: none;
+}
+
 .boot-screen {
   display: grid;
   place-items: center;
