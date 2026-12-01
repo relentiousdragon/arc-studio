@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { CanvasNode } from '../nodes/CanvasNode.jsx';
 import { BuiltInNodeDefinitions, functionArgumentPinId, functionInputPinType, functionReturnInputPinId, functionReturnOutputPinId, getFunctionGraphArguments, getFunctionGraphControlOutputs, getFunctionGraphReturnValues, getFunctionInputArguments, getFunctionReturnValues, getNodeArgumentPins, getNodeTemplateInputPins, isConvertiblePinPair, PinColors, getTextTemplateSlots, resolveDynamicNodePins } from '../nodes/nodeDefinitions.js';
-import { ChevronDown, ChevronUp, FastForward, FileCode2, FolderTree, Hand, Link2, LockKeyhole, LockOpen, Maximize, Minus, MousePointer2, Plus, Scissors, Search, StepForward, Type, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, FastForward, FileCode2, FolderTree, Hand, Link2, LockKeyhole, LockOpen, Maximize, Minus, MousePointer2, Plus, Scissors, Search, StepForward, Trash2, Type, X } from 'lucide-react';
 import { embedBlockPins, getEmbedBlocks, getEmbedFieldSocketLabels } from '../nodes/EmbedNodeBuilder.jsx';
 import { getArcUiScale } from '../../core/uiScale.js';
 import { DEFAULT_SHORTCUTS, formatShortcut, shortcutMatches } from '../../core/shortcuts.js';
@@ -5683,7 +5683,7 @@ const previewOutput = (node, outputId, seen = new Set()) => {
           const ids = contextMenu.arrowIds?.length ? contextMenu.arrowIds : [arrow.id];
           return <>
             <button role="menuitem" title={!arrow.locked && arrows.filter((item) => item?.locked).length >= 300 ? 'This graph already has the maximum of 300 saved arrows' : undefined} disabled={!manageable} onClick={() => { toggleArrowLock(arrow); setContextMenu(null); }}>{arrow.locked ? 'Unlock arrow' : 'Keep arrow permanently'}</button>
-            <button role="menuitem" className="is-danger" disabled={canvasLocked || ids.some((id) => { const item = canvasArrows.find((candidate) => candidate.id === id); return item?.locked && (isLocked || !canWriteGraphs || !mayManageArrow(item)); })} onClick={() => { deleteSelectedItems([], [], false, ids); setContextMenu(null); }}>Delete arrow{ids.length > 1 ? ` (${ids.length})` : ''}</button>
+            <button role="menuitem" className="is-danger" disabled={canvasLocked || ids.some((id) => { const item = canvasArrows.find((candidate) => candidate.id === id); return item?.locked && (isLocked || !canWriteGraphs || !mayManageArrow(item)); })} onClick={() => { deleteSelectedItems([], [], false, ids); setContextMenu(null); }}><Trash2 size={14} />Delete arrow{ids.length > 1 ? ` (${ids.length})` : ''}</button>
           </>;
         })() : contextMenu.noteId ? (() => {
           const note = notes.find((item) => item.id === contextMenu.noteId);
@@ -5693,13 +5693,13 @@ const previewOutput = (node, outputId, seen = new Set()) => {
               const hasNote = (group.noteIds || []).includes(note.id);
               return <button key={group.id} role="menuitem" disabled={isLocked || (note.locked && !mayEditNote(note))} onClick={() => { onTagGroupsChange?.(tagGroups.map((item) => item.id === group.id ? { ...item, noteIds: hasNote ? (item.noteIds || []).filter((id) => id !== note.id) : [...(item.noteIds || []), note.id] } : item)); setContextMenu(null); }}>{hasNote ? 'Remove from' : 'Add to'} {group.name}</button>;
             })}
-            <button role="menuitem" disabled={isLocked || isNoteBeingEditedByOther(note.id) || (note.locked && !mayEditNote(note))} onClick={() => { onNotesChange?.(notes.filter((item) => item.id !== note.id)); setContextMenu(null); }}>Delete note</button>
+            <button role="menuitem" className="is-danger" disabled={isLocked || isNoteBeingEditedByOther(note.id) || (note.locked && !mayEditNote(note))} onClick={() => { onNotesChange?.(notes.filter((item) => item.id !== note.id)); setContextMenu(null); }}><Trash2 size={14} />Delete note</button>
           </> : null;
         })() : contextMenu.groupId ? (() => {
           const group = tagGroups.find((item) => item.id === contextMenu.groupId);
           return group ? <>
             <button role="menuitem" disabled={isLocked} onClick={() => { onRequestEditTagGroup?.(group); setContextMenu(null); }}>Edit section</button>
-            <button role="menuitem" className="is-danger" disabled={isLocked} onClick={() => { onTagGroupsChange?.(tagGroups.filter((item) => item.id !== group.id)); setContextMenu(null); }}>Delete section</button>
+            <button role="menuitem" className="is-danger" disabled={isLocked} onClick={() => { onTagGroupsChange?.(tagGroups.filter((item) => item.id !== group.id)); setContextMenu(null); }}><Trash2 size={14} />Delete section</button>
           </> : null;
         })() : contextMenu.wireId ? <button role="menuitem" disabled={isLocked} onClick={() => { onConnectionsChange?.(connections.filter((wire) => wire.id !== contextMenu.wireId)); setContextMenu(null); }}>Disconnect wire</button> : contextMenu.nodeId ? <>
           {(() => {
@@ -5734,8 +5734,8 @@ const previewOutput = (node, outputId, seen = new Set()) => {
           <button role="menuitem" disabled={isLocked || isNodeBeingMovedByOther(contextMenu.nodeId)} onClick={() => { onSaveNodePrefab?.(contextMenu.node); setContextMenu(null); }}>Save as node prefab</button>
           <button role="menuitem" disabled={isLocked || isNodeBeingMovedByOther(contextMenu.nodeId)} onClick={() => { duplicateNode(contextMenu.nodeId); setContextMenu(null); }}>Duplicate node</button>
           {contextMenu.nodeIds?.length > 1
-            ? <button role="menuitem" className="is-danger" disabled={isLocked || canvasLocked || !canWriteGraphs || contextMenu.nodeIds.some(isNodeBeingMovedByOther)} onClick={() => { deleteSelectedItems(contextMenu.nodeIds, [], false, []); setContextMenu(null); }}>Delete selected nodes ({contextMenu.nodeIds.length}) <span className="context-shortcut"><kbd>Delete</kbd></span></button>
-            : <button role="menuitem" className="is-danger" disabled={isLocked || isNodeBeingMovedByOther(contextMenu.nodeId)} onClick={() => { deleteNode(contextMenu.nodeId); setContextMenu(null); }}>Delete node <span className="context-shortcut"><kbd>Delete</kbd></span></button>}
+            ? <button role="menuitem" className="is-danger" disabled={isLocked || canvasLocked || !canWriteGraphs || contextMenu.nodeIds.some(isNodeBeingMovedByOther)} onClick={() => { deleteSelectedItems(contextMenu.nodeIds, [], false, []); setContextMenu(null); }}><Trash2 size={14} />Delete selected nodes ({contextMenu.nodeIds.length}) <span className="context-shortcut"><kbd>Delete</kbd></span></button>
+            : <button role="menuitem" className="is-danger" disabled={isLocked || isNodeBeingMovedByOther(contextMenu.nodeId)} onClick={() => { deleteNode(contextMenu.nodeId); setContextMenu(null); }}><Trash2 size={14} />Delete node <span className="context-shortcut"><kbd>Delete</kbd></span></button>}
         </> : <>
           <button role="menuitem" disabled={isLocked} onClick={() => { onOpenPalette?.(contextMenu.position); setContextMenu(null); }}>Add node <span className="context-shortcut" aria-label="Shift plus A"><kbd>Shift</kbd><kbd>A</kbd></span></button>
           <button role="menuitem" disabled={isLocked} onClick={() => addNote(contextMenu.position)}>Add note {(settings.shortcuts?.addNote ?? DEFAULT_SHORTCUTS.addNote) && <span className="context-shortcut" data-shortcut={settings.shortcuts?.addNote ?? DEFAULT_SHORTCUTS.addNote}><kbd>{formatShortcut(settings.shortcuts?.addNote ?? DEFAULT_SHORTCUTS.addNote, shortcutPlatform)}</kbd></span>}</button>
