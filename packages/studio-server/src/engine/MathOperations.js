@@ -1,5 +1,4 @@
-import { Parser } from "expr-eval";
-const parser = new Parser();
+import { evaluateMathExpression } from './TemplateExpressions.js';
 
 const number = (value) => {
   const parsed = Number(value);
@@ -76,8 +75,7 @@ export function evaluateMathNode(type, inputs, data = {}) {
     }
     case 'math_eval': {
       try {
-        const expr = parser.parse(inputs.expression);
-        const result = expr.evaluate();
+        const result = evaluateMathExpression(inputs.expression);
         return { result: result, valid: Number.isFinite(result) }
       } catch { return { result: 0, valid: false } }
       break;
