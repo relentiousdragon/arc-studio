@@ -17,6 +17,18 @@
 ARC Studio is a Visual Node Based Discord bot Creator, built with Node, Tauri Rust, React, Vite and the chezcord lib for Discord API.
 Create your Discord bot then export code to run it anywhere on the node.js runtime!
 
+## Built with
+
+<p>
+  <img alt="JavaScript" height="32" src="https://cdn.simpleicons.org/javascript/F7DF1E" />
+  <img alt="React" height="32" src="https://cdn.simpleicons.org/react/61DAFB" />
+  <img alt="Vite" height="32" src="https://cdn.simpleicons.org/vite/646CFF" />
+  <img alt="Node.js" height="32" src="https://cdn.simpleicons.org/nodedotjs/339933" />
+  <img alt="Express" height="32" src="https://cdn.simpleicons.org/express/000000" />
+  <img alt="Rust" height="32" src="https://cdn.simpleicons.org/rust/DEA584" />
+  <img alt="Tauri" height="32" src="https://cdn.simpleicons.org/tauri/24C8DB" />
+</p>
+
 ## What you can do
 
 - Build bot workflows in the graph editor
