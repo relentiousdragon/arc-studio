@@ -1111,22 +1111,19 @@ fn open_project_window<R: tauri::Runtime>(app: AppHandle<R>, project_id: String,
     {
         return Err("Project windows are available only in the Local Workspace.".to_string());
     }
-    let label = format!("project{}", project_id.strip_prefix("project_").unwrap_or_default().replace('-', ""));
-    if let Some(window) = app.get_webview_window(&label) {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        return Ok(());
-    }
+    let label = format!("project{}{}", project_id.strip_prefix("project_").unwrap_or_default().replace('-', ""), uuid::Uuid::new_v4().simple());
     let mut window_config = app.config().app.windows.first().cloned()
         .ok_or_else(|| "ARC Studio window configuration is missing.".to_string())?;
-    window_config.label = label;
+    window_config.label = label.clone();
     window_config.create = false;
     let platform = if cfg!(target_os = "macos") { "macos" } else if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "linux") { "linux" } else { "other" };
     let desktop_target = option_env!("ARC_DESKTOP_TARGET")
         .map(str::to_owned)
         .unwrap_or_else(|| format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS));
     let init_script = format!(
-        "window.__ARC_STUDIO_CONFIG__ = Object.freeze({{ desktop: true, platform: {}, target: {}, releaseChannel: {}, localUsername: {}, apiBaseUrl: {}, startupError: null, startupProjectId: {} }}); window.__ARC_STUDIO_OPEN_FILES__ = []; window.__ARC_STUDIO_MENU_ACTION__ = null;",
+        "window.__ARC_STUDIO_CONFIG__ = Object.freeze({{ desktop: true, windowId: {}, windowLabel: {}, platform: {}, target: {}, releaseChannel: {}, localUsername: {}, apiBaseUrl: {}, startupError: null, startupProjectId: {} }}); window.__ARC_STUDIO_OPEN_FILES__ = []; window.__ARC_STUDIO_MENU_ACTION__ = null;",
+        js_string_literal(&label),
+        js_string_literal(&label),
         js_string_literal(platform),
         js_string_literal(&desktop_target),
         js_string_literal(build_release_channel()),
@@ -1143,10 +1140,98 @@ fn open_project_window<R: tauri::Runtime>(app: AppHandle<R>, project_id: String,
     let window_app = app.clone();
     let window_label = window.label().to_string();
     window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::CloseRequested { .. }) {
-            close_desktop_prompt_sessions(&window_app, Some(&window_label));
+        match event {
+            WindowEvent::Focused(true) => update_menu_for_window(&window_app, &window_label),
+            WindowEvent::CloseRequested { .. } => close_desktop_prompt_sessions(&window_app, Some(&window_label)),
+            _ => {}
         }
     });
+    let _ = window.set_focus();
+    Ok(())
+}
+
+fn resolve_local_project_folder<R: tauri::Runtime>(app: &AppHandle<R>, project_id: &str, project_path: Option<String>) -> Result<PathBuf, String> {
+    if !is_project_directory_name(project_id) {
+        return Err("That project ID is not valid.".into());
+    }
+    let root = app.path().document_dir().map_err(|e| e.to_string())?.join("ARC Studio");
+    let folder = project_path.map(PathBuf::from).unwrap_or_else(|| root.join(project_id));
+    if !folder.is_absolute() || folder.file_name().and_then(|name| name.to_str()) != Some(project_id) {
+        return Err("The project folder path does not match this project.".into());
+    }
+    let folder = folder.canonicalize().map_err(|error| format!("The project folder could not be found: {error}"))?;
+    let mut allowed_roots = vec![root];
+    if cfg!(debug_assertions) {
+        let server_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../studio-server");
+        let configured_projects = std::env::var("ARC_PROJECTS_DIR").ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+        let configured_data = std::env::var("ARC_DATA_DIR").ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+        let development_root = if let Some(configured) = configured_projects {
+            let configured = PathBuf::from(configured);
+            if configured.is_absolute() { configured } else { server_root.join(configured) }
+        } else if let Some(configured) = configured_data {
+            let configured = PathBuf::from(configured);
+            let data_root = if configured.is_absolute() { configured } else { server_root.join(configured) };
+            data_root.join("projects")
+        } else {
+            server_root.join("data/projects")
+        };
+        allowed_roots.push(development_root);
+    }
+    let is_allowed_project_folder = allowed_roots.iter().filter_map(|path| path.canonicalize().ok())
+        .any(|allowed_root| folder.parent() == Some(allowed_root.as_path()));
+    if !is_allowed_project_folder || !folder.is_dir() {
+        return Err("The project folder is outside the active Local Workspace or is no longer available.".into());
+    }
+    Ok(folder)
+}
+
+#[tauri::command]
+fn reveal_local_project<R: tauri::Runtime>(app: AppHandle<R>, project_id: String, project_path: Option<String>) -> Result<(), String> {
+    let folder = resolve_local_project_folder(&app, &project_id, project_path)?;
+    #[cfg(target_os = "macos")]
+    let result: Result<(), String> = Command::new("/usr/bin/open").arg("-R").arg(&folder).spawn()
+        .map(|_| ()).map_err(|error| format!("Finder could not reveal {}: {error}", folder.display()));
+    #[cfg(target_os = "windows")]
+    let result: Result<(), String> = Command::new("explorer").arg(format!("/select,{}", folder.display())).spawn().map(|_| ()).map_err(|error| error.to_string());
+    #[cfg(target_os = "linux")]
+    let result: Result<(), String> = Command::new("xdg-open").arg(&folder).spawn().map(|_| ()).map_err(|error| error.to_string());
+    result.map_err(|error| format!("Could not open the project folder: {error}"))
+}
+
+#[tauri::command]
+fn open_project_properties_window<R: tauri::Runtime>(app: AppHandle<R>, project_id: String, api_base_url: String, properties: serde_json::Value) -> Result<(), String> {
+    if !is_project_directory_name(&project_id) { return Err("That project ID is not valid.".into()); }
+    let api_url = url::Url::parse(&api_base_url).map_err(|_| "Could not locate the Local Workspace service.".to_string())?;
+    if api_url.scheme() != "http" || !matches!(api_url.host_str(), Some("localhost" | "127.0.0.1" | "::1")) { return Err("Project properties are available only in Local Workspace.".into()); }
+    let label = format!("project-properties-{}", project_id.trim_start_matches("project_").replace('-', ""));
+    if let Some(window) = app.get_webview_window(&label) { let _ = window.set_focus(); return Ok(()); }
+    let mut config = app.config().app.windows.first().cloned().ok_or("ARC Studio window configuration is missing.")?;
+    config.label = label;
+    let project_name = properties.get("project").and_then(|project| project.get("name")).and_then(serde_json::Value::as_str)
+        .map(|name| name.chars().filter(|character| !character.is_control()).take(64).collect::<String>())
+        .filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Project".to_string());
+    config.title = format!("{project_name} Properties");
+    config.width = 600.0;
+    config.height = 430.0;
+    config.min_width = Some(480.0);
+    config.min_height = Some(390.0);
+    config.maximizable = false;
+    config.create = false;
+    #[cfg(target_os = "macos")]
+    { config.title_bar_style = tauri::TitleBarStyle::Visible; }
+    let platform = if cfg!(target_os = "macos") { "macos" } else if cfg!(target_os = "windows") { "windows" } else { "linux" };
+    let theme = properties.get("theme").and_then(serde_json::Value::as_str).filter(|theme| *theme == "light" || *theme == "dark").unwrap_or("dark");
+    let (background_color, background_css) = if theme == "light" {
+        (tauri::webview::Color(233, 235, 238, 255), "#e9ebee")
+    } else {
+        (tauri::webview::Color(20, 23, 27, 255), "#14171b")
+    };
+    let init = format!("window.__ARC_STUDIO_CONFIG__ = Object.freeze({{ desktop: true, platform: {}, apiBaseUrl: {} }}); window.__ARC_PROJECT_PROPERTIES__ = JSON.parse({}); document.documentElement.dataset.theme = {}; document.documentElement.style.backgroundColor = {};", js_string_literal(platform), js_string_literal(api_url.origin().ascii_serialization().as_str()), js_string_literal(&properties.to_string()), js_string_literal(theme), js_string_literal(background_css));
+    let builder = WebviewWindowBuilder::from_config(&app, &config).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Visible);
+    let window = builder
+        .initialization_script(init).background_color(background_color).build().map_err(|e| e.to_string())?;
     let _ = window.set_focus();
     Ok(())
 }
@@ -1947,18 +2032,31 @@ struct DiscordPresence {
     started_at_ms: Mutex<Option<i64>>,
 }
 struct AppState {
-    surface: Mutex<String>,
+    surfaces: Mutex<HashMap<String, String>>,
+    focused_window: Mutex<String>,
 }
 impl AppState {
     fn new() -> Self {
-        AppState { surface: Mutex::new("splash".to_string()) }
+        AppState { surfaces: Mutex::new(HashMap::from([("main".to_string(), "splash".to_string())])), focused_window: Mutex::new("main".to_string()) }
     }
-    fn set_surface(&self, surface: String) {
-        *self.surface.lock().unwrap() = surface;
+    fn set_surface(&self, label: &str, surface: String) {
+        self.surfaces.lock().unwrap().insert(label.to_string(), surface);
+    }
+    fn surface_for(&self, label: &str) -> String {
+        self.surfaces.lock().unwrap().get(label).cloned().unwrap_or_else(|| "splash".to_string())
     }
     fn surface(&self) -> String {
-        self.surface.lock().unwrap().clone()
-    }}
+        let label = self.focused_window.lock().unwrap().clone();
+        self.surface_for(&label)
+    }
+    fn focus_window(&self, label: &str) -> String {
+        *self.focused_window.lock().unwrap() = label.to_string();
+        self.surfaces.lock().unwrap().get(label).cloned().unwrap_or_else(|| "splash".to_string())
+    }
+    fn focused_window(&self) -> String {
+        self.focused_window.lock().unwrap().clone()
+    }
+}
 struct WindowSizeState(Arc<Mutex<WindowDimensions>>);
 #[derive(Clone, Copy)]
 struct WindowDimensions { width: f64, height: f64, maximized: bool }
@@ -2102,12 +2200,109 @@ fn open_passkey_auth_url(url: String) -> Result<(), String> {
         .map_err(|error| format!("Could not open the workspace sign in page: {error}"))
 }
 
+fn update_menu_for_window<R: tauri::Runtime>(app: &AppHandle<R>, label: &str) {
+    let surface = app.state::<AppState>().focus_window(label);
+    #[cfg(target_os = "macos")]
+    if surface == "workspace" {
+        if let Some(window) = app.get_webview_window(label) { make_macos_window_main(&window); }
+    }
+    if let Ok(menu) = build_menu(app, &surface) { let _ = app.set_menu(menu); }
+}
+
+#[cfg(target_os = "macos")]
+fn make_macos_window_main<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+    let _ = window.with_webview(|webview| unsafe {
+        use std::ffi::c_void;
+        #[link(name = "objc")]
+        extern "C" {
+            fn sel_registerName(name: *const std::ffi::c_char) -> *mut c_void;
+            fn objc_msgSend(receiver: *mut c_void, selector: *mut c_void, ...) -> *mut c_void;
+        }
+        let selector = CString::new("makeMainWindow").unwrap();
+        objc_msgSend(webview.ns_window(), sel_registerName(selector.as_ptr()));
+    });
+}
+
+fn is_editor_window_label(label: &str) -> bool {
+    label == "main" || (label.starts_with("project") && !label.starts_with("project-properties-"))
+}
+
+fn active_editor_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    let focused_label = app.state::<AppState>().focused_window();
+    app.webview_windows().into_values().find(|window| window.is_focused().unwrap_or(false) && is_editor_window_label(window.label()))
+        .or_else(|| app.get_webview_window(&focused_label).filter(|window| is_editor_window_label(window.label())))
+        .or_else(|| app.get_webview_window("main"))
+}
+
 #[tauri::command]
-fn set_menu_context(app: tauri::AppHandle, surface: String) -> Result<(), String> {
-    app.state::<AppState>().set_surface(surface.clone());
-    let menu = build_menu(&app, &surface).map_err(|e| e.to_string())?;
-    app.set_menu(menu).map_err(|e| e.to_string())?;
+fn set_menu_context(window: WebviewWindow, app: tauri::AppHandle, surface: String) -> Result<(), String> {
+    if !matches!(surface.as_str(), "splash" | "workspace") { return Err("The desktop menu context is invalid.".to_string()); }
+    app.state::<AppState>().set_surface(window.label(), surface.clone());
+    #[cfg(target_os = "macos")]
+    if surface == "splash" {
+        let fullscreen = window.is_fullscreen().unwrap_or(false);
+        window.set_title(if fullscreen { "ARC Studio" } else { "" })
+            .map_err(|error| format!("Could not update the macOS splash title: {error}"))?;
+        set_macos_editor_titlebar_logo(&window, None, fullscreen);
+    }
+    if window.is_focused().unwrap_or(false) {
+        let menu = build_menu(&app, &surface).map_err(|e| e.to_string())?;
+        app.set_menu(menu).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if surface == "workspace" { make_macos_window_main(&window); }
+    }
+    #[cfg(target_os = "macos")]
+    window.set_title_bar_style(if surface == "workspace" { tauri::TitleBarStyle::Visible } else { tauri::TitleBarStyle::Overlay })
+        .map_err(|error| format!("Could not update the macOS title bar: {error}"))?;
     Ok(())
+}
+
+#[tauri::command]
+fn set_editor_window_title<R: tauri::Runtime>(window: WebviewWindow<R>, app: AppHandle<R>, title: String, project_id: Option<String>, project_path: Option<String>) -> Result<(), String> {
+    let title = title.chars().filter(|character| !character.is_control()).take(240).collect::<String>();
+    window.set_title(&title).map_err(|error| format!("Could not update the native window title: {error}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        let project_folder = project_id.zip(project_path)
+            .and_then(|(id, path)| resolve_local_project_folder(&app, &id, Some(path)).ok());
+        set_macos_editor_titlebar_logo(&window, project_folder.as_deref(), true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, project_id, project_path);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_editor_titlebar_logo<R: tauri::Runtime>(window: &WebviewWindow<R>, project_folder: Option<&Path>, show_without_project: bool) {
+    let project_path = project_folder.map(|folder| folder.to_string_lossy().into_owned());
+    let has_project_folder = project_folder.is_some();
+    let result = window.with_webview(move |webview| unsafe {
+        use objc2::AnyThread;
+        use objc2_app_kit::{NSImage, NSWindow, NSWindowButton};
+        use objc2_foundation::{NSData, NSSize, NSString, NSURL};
+
+        let native_window = &*(webview.ns_window() as *mut NSWindow);
+        if let Some(project_path) = project_path {
+            let project_url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&project_path), true);
+            native_window.setRepresentedURL(Some(&project_url));
+        } else {
+            native_window.setRepresentedURL(None);
+        }
+        let Some(icon_button) = native_window.standardWindowButton(NSWindowButton::DocumentIconButton) else { return; };
+        icon_button.setHidden(!show_without_project && !has_project_folder);
+
+        let logo = include_bytes!("../icons/icon.png");
+        let data = NSData::dataWithBytes_length(logo.as_ptr().cast(), logo.len());
+        let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+            eprintln!("[ARC Studio] Could not load the macOS titlebar logo image.");
+            return;
+        };
+        image.setSize(NSSize::new(18.0, 18.0));
+        icon_button.setImage(Some(&image));
+    });
+    if let Err(error) = result {
+        eprintln!("[ARC Studio] Could not schedule the macOS titlebar logo: {error}");
+    }
 }
 
 #[tauri::command]
@@ -2136,13 +2331,22 @@ fn set_application_theme(app: AppHandle, choice: String) -> Result<Option<String
 }
 
 fn dispatch_desktop_menu_action<R: tauri::Runtime>(app: &AppHandle<R>, action: String) {
+    if action == "view.devtools" {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = active_editor_window(&handle) {
+                if window.is_devtools_open() { window.close_devtools(); } else { window.open_devtools(); }
+            }
+        });
+        return;
+    }
     if app.try_state::<DesktopPromptManager>()
         .and_then(|manager| manager.sessions.lock().ok().map(|sessions| sessions.values().any(|session| session.blocking)))
         .unwrap_or(false)
     {
         return;
     }
-    if app.get_webview_window("main").is_none() {
+    if active_editor_window(app).is_none() {
         if let Some(pending) = app.try_state::<PendingDesktopMenuActions>() {
             if let Ok(mut actions) = pending.0.lock() { actions.push(action); }
         }
@@ -2150,7 +2354,7 @@ fn dispatch_desktop_menu_action<R: tauri::Runtime>(app: &AppHandle<R>, action: S
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(window) = handle.get_webview_window("main") {
+        if let Some(window) = active_editor_window(&handle) {
             let _ = window.unminimize();
             let _ = window.set_focus();
             let script = format!(
@@ -2392,10 +2596,12 @@ fn build_menu<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, surface: &str) ->
         .item(&undo).item(&redo).separator().item(&cut).item(&copy).item(&paste).separator().item(&select_all).build()?;
 
     let library = MenuItemBuilder::with_id("view.library", "Toggle Library").accelerator("Shift+L").enabled(in_editor).build(handle)?;
+    let devtools_accelerator = if cfg!(target_os = "macos") { "CmdOrCtrl+Alt+I" } else { "CmdOrCtrl+Shift+I" };
+    let devtools = MenuItemBuilder::with_id("view.devtools", "Toggle DevTools").accelerator(devtools_accelerator).build(handle)?;
     let console = MenuItemBuilder::with_id("view.console", "Open Console").accelerator("CmdOrCtrl+Shift+J").build(handle)?;
     let settings = MenuItemBuilder::with_id("view.settings", "Editor Settings…").build(handle)?;
     let view_menu = SubmenuBuilder::new(handle, "View")
-        .item(&library).item(&console).separator().item(&settings).build()?;
+        .fullscreen().item(&devtools).separator().item(&library).item(&console).separator().item(&settings).build()?;
 
     let minimize = PredefinedMenuItem::minimize(handle, None)?;
     let maximize = PredefinedMenuItem::maximize(handle, None)?;
@@ -2442,7 +2648,7 @@ fn main() {
                 }
                 notify_project_file_opened(app, Path::new(argument));
             }
-            if let Some(window) = app.get_webview_window("main").or_else(|| app.get_webview_window("boot")) {
+            if let Some(window) = active_editor_window(app).or_else(|| app.get_webview_window("boot")) {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
@@ -2483,6 +2689,9 @@ fn main() {
             upload_project_import_file,
             cancel_project_import_upload,
             open_project_window,
+            reveal_local_project,
+            open_project_properties_window,
+            set_editor_window_title,
             open_desktop_prompt,
             show_desktop_prompt_window,
             take_desktop_prompt_data,
@@ -2657,6 +2866,9 @@ fn create_main_window<R: tauri::Runtime>(
         startup_menu_action,
     } = launch;
     let create_result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let mut window_config = window_config;
+        #[cfg(target_os = "macos")]
+        { window_config.title_bar_style = tauri::TitleBarStyle::Overlay; }
         let mut window = WebviewWindowBuilder::from_config(&app, &window_config)?
             .inner_size(window_size.width, window_size.height)
             .maximized(window_size.maximized)
@@ -2680,7 +2892,9 @@ fn create_main_window<R: tauri::Runtime>(
             .map(js_string_literal)
             .unwrap_or_else(|| "null".to_string());
         let init_script = format!(
-            "window.__ARC_STUDIO_CONFIG__ = Object.freeze({{ desktop: true, platform: {}, target: {}, releaseChannel: {}, localUsername: {}, apiBaseUrl: {}, startupError: {}, startupProjectId: {} }}); window.__ARC_STUDIO_OPEN_FILES__ = [{}]; window.__ARC_STUDIO_MENU_ACTION__ = {};",
+            "window.__ARC_STUDIO_CONFIG__ = Object.freeze({{ desktop: true, windowId: {}, windowLabel: {}, platform: {}, target: {}, releaseChannel: {}, localUsername: {}, apiBaseUrl: {}, startupError: {}, startupProjectId: {} }}); window.__ARC_STUDIO_OPEN_FILES__ = [{}]; window.__ARC_STUDIO_MENU_ACTION__ = {};",
+            js_string_literal("main"),
+            js_string_literal("main"),
             js_string_literal(platform),
             js_string_literal(&desktop_target),
             js_string_literal(release_channel),
@@ -2720,18 +2934,25 @@ fn create_main_window<R: tauri::Runtime>(
         if cfg!(target_os = "macos") {
             let _ = window.set_title(if initial_fullscreen { "ARC Studio" } else { "" });
             let value = if initial_fullscreen { "true" } else { "false" };
-            let _ = window.eval(&format!("document.documentElement.dataset.arcMacosFullscreen='{value}';"));
+            let _ = window.eval(&format!("document.documentElement.dataset.arcMacosFullscreen='{value}'; document.documentElement.dataset.arcMacosTitlebarRevealed='false';"));
         }
         let fullscreen_state = Arc::new(AtomicBool::new(initial_fullscreen));
         let fullscreen_state_for_window = fullscreen_state.clone();
         window.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Focused(true)) {
+                update_menu_for_window(&app_handle, &window_label);
+            }
             if cfg!(target_os = "macos") && matches!(event, WindowEvent::Resized(_)) {
                 if let Some(event_window) = app_handle.get_webview_window(&window_label) {
                     let fullscreen = event_window.is_fullscreen().unwrap_or(false);
                     if fullscreen_state_for_window.swap(fullscreen, Ordering::SeqCst) != fullscreen {
-                        let _ = event_window.set_title(if fullscreen { "ARC Studio" } else { "" });
                         let value = if fullscreen { "true" } else { "false" };
-                        let _ = event_window.eval(&format!("document.documentElement.dataset.arcMacosFullscreen='{value}';"));
+                        let _ = event_window.eval(&format!("document.documentElement.dataset.arcMacosFullscreen='{value}'; document.documentElement.dataset.arcMacosTitlebarRevealed='false';"));
+                        let surface = app_handle.state::<AppState>().surface_for(&window_label);
+                        if surface == "splash" {
+                            let _ = event_window.set_title(if fullscreen { "ARC Studio" } else { "" });
+                            set_macos_editor_titlebar_logo(&event_window, None, fullscreen);
+                        }
                     }
                 }
             }
