@@ -996,7 +996,7 @@ export function GraphLibraryPanel({
           else onDeleteGraph?.(contextMenu.graph);
           setSelectedGraphKeys([]);
           setContextMenu(null);
-        }}><X size={14} /> {contextMenu.graphKeys?.length > 1 ? `Delete ${contextMenu.graphKeys.length} selected graphs` : 'Delete saved graph'}</button>
+        }}><Trash2 size={14} /> {contextMenu.graphKeys?.length > 1 ? `Delete ${contextMenu.graphKeys.length} selected graphs` : 'Delete saved graph'}</button>
       </> : contextMenu.kind === 'graph-group' ? <>
         <button onClick={() => handleCreateGraphInCategory(contextMenu.groupName)}><Plus size={14} /> Create graph here</button>
         <button onClick={() => { setSelectedGraphKeys([...new Set(contextMenu.graphKeys || [])]); graphSelectionAnchorRef.current = null; setContextMenu(null); }}><FileCode2 size={14} /> Select all {contextMenu.groupName} graphs</button>
@@ -1010,14 +1010,14 @@ export function GraphLibraryPanel({
         </>}
       </> : contextMenu.kind === 'prefab' ? <>
         <button onClick={() => { onAddPrefab?.(contextMenu.graph); setContextMenu(null); }}><FileCode2 size={14} /> Add to graph</button>
-        <button className="is-danger" onClick={() => { onDeletePrefab?.(contextMenu.graph); setContextMenu(null); }}><X size={14} /> Delete saved node</button>
+        <button className="is-danger" onClick={() => { onDeletePrefab?.(contextMenu.graph); setContextMenu(null); }}><Trash2 size={14} /> Delete saved node</button>
       </> : contextMenu.kind === 'embed' ? <>
         <button onClick={() => { (contextMenu.graph.kind === 'modal' && onOpenModal) ? onOpenModal(contextMenu.graph) : onOpenEmbed?.(contextMenu.graph); setContextMenu(null); }}><Pencil size={14} /> {contextMenu.graph.kind === 'modal' ? 'Edit in Modal Studio' : contextMenu.graph.kind === 'components-v2' ? 'Edit in Component Studio' : 'Edit in Embed Studio'}</button>
-        <button className="is-danger" onClick={() => { onDeleteEmbed?.(contextMenu.graph); setContextMenu(null); }}><X size={14} /> {contextMenu.graph.kind === 'modal' ? 'Delete modal' : contextMenu.graph.kind === 'components-v2' ? 'Delete Components V2' : 'Delete embed'}</button>
+        <button className="is-danger" onClick={() => { onDeleteEmbed?.(contextMenu.graph); setContextMenu(null); }}><Trash2 size={14} /> {contextMenu.graph.kind === 'modal' ? 'Delete modal' : contextMenu.graph.kind === 'components-v2' ? 'Delete Components V2' : 'Delete embed'}</button>
       </> : <>
         <button onClick={() => { onUseTemplate?.(contextMenu.graph); setContextMenu(null); }}><Play size={14} /> Create from template</button>
         <button onClick={() => { onSetDefault?.(contextMenu.graph); setContextMenu(null); }}><Star size={14} fill={defaultGraphId === contextMenu.graph.id ? 'currentColor' : 'none'} /> {defaultGraphId === contextMenu.graph.id ? 'Default for new graphs' : 'Set as new graph default'}</button>
-        <button className="is-danger" onClick={() => { onDeleteTemplate?.(contextMenu.graph); setContextMenu(null); }}><X size={14} /> Delete template</button>
+        <button className="is-danger" onClick={() => { onDeleteTemplate?.(contextMenu.graph); setContextMenu(null); }}><Trash2 size={14} /> Delete template</button>
       </>}
     </div>, document.body)}
     {compareSnapshot && activeGraph && <div className="graph-snapshot-overlay" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget) setCompareSnapshot(null); }}><section className="graph-snapshot-dialog" role="dialog" aria-modal="true" aria-labelledby="snapshot-compare-title">
