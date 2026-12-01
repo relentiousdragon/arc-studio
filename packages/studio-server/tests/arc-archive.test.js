@@ -28,7 +28,7 @@ function streamedProjectFixture() {
     payload: {
       format: 'arc-project', version: 1, project: { name: 'Stream fixture' },
       files: {
-        'graphs.json': { graphs: [{ id: 'graph_fixture', nodes: [{ id: 'node_fixture', data: { attachments: [{ assetId: id, filename: 'data.bin' }] } }], connections: [] }] },
+        'graphs/graph_fixture.arcgraph': { id: 'graph_fixture', nodes: [{ id: 'node_fixture', data: { attachments: [{ assetId: id, filename: 'data.bin' }] } }], connections: [] },
         'media-assets.json': [{ id, filename: 'data.bin', contentType: 'application/octet-stream', size: media.length, sha256, data: `arc-attachment://${name}?mime=application%2Foctet-stream` }]
       }
     },
@@ -40,8 +40,22 @@ test('streamed ZIP64 project archives restore media references and verify conten
   const { payload, sources } = streamedProjectFixture();
   const archive = await collectStream(await createArcArchiveStream(payload, sources));
   assert.equal(isArcArchive(archive), true);
+  const zipNames = archive.toString('latin1');
+  assert.equal(zipNames.includes('graphs/graph_fixture.arcgraph'), true);
   const restored = await readArcArchive(archive, 'arc-project');
+  assert.equal(Object.hasOwn(restored.files, 'graphs.json'), false);
+  assert.equal(restored.files['graphs/graph_fixture.arcgraph'].id, 'graph_fixture');
+  assert.equal(restored.files['graphs/graph_fixture.arcgraph'].nodes[0].data.attachments[0].assetId, 'media_11111111-1111-4111-8111-111111111111');
   assert.equal(restored.files['media-assets.json'][0].data, 'data:application/octet-stream;base64,c3RyZWFtZWQgcHJvamVjdCBtZWRpYQ==');
+});
+
+test('buffered project archives place separate graph files in the archive', async () => {
+  const { payload } = streamedProjectFixture();
+  delete payload.files['media-assets.json'];
+  const archive = await createArcArchive(payload);
+  const restored = await readArcArchive(archive, 'arc-project');
+  assert.equal(restored.files['graphs/graph_fixture.arcgraph'].id, 'graph_fixture');
+  assert.equal(Object.hasOwn(restored.files, 'graphs.json'), false);
 });
 
 test('streamed encrypted ZIP64 exports decrypt and reject modified authentication tags', async () => {
@@ -52,6 +66,7 @@ test('streamed encrypted ZIP64 exports decrypt and reject modified authenticatio
   assert.equal(envelope.format, 'arc-project-encrypted');
   const restored = await ProjectStore.prototype.decryptProjectBundle.call({}, envelope, password);
   assert.equal(restored.project.name, payload.project.name);
+  assert.equal(restored.files['graphs/graph_fixture.arcgraph'].id, 'graph_fixture');
   assert.equal(restored.files['media-assets.json'][0].data, 'data:application/octet-stream;base64,c3RyZWFtZWQgcHJvamVjdCBtZWRpYQ==');
   await assert.rejects(ProjectStore.prototype.decryptProjectBundle.call({}, { ...envelope, tag: Buffer.alloc(16).toString('base64') }, password), /incorrect or.*damaged/);
 });
