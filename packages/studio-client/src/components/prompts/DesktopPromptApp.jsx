@@ -4,6 +4,7 @@ import { AlertTriangle, Bot, Braces, ChevronLeft, FileText, FolderTree, Globe2, 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, emitTo } from '@tauri-apps/api/event';
 import { apiUrl } from '../../core/api.js';
+import { suggestAvailableProjectName } from '../../core/projectNames.js';
 import { EditorSettingsModal } from '../modals/EditorSettingsModal.jsx';
 import { BotSettingsModal } from '../modals/BotSettingsModal.jsx';
 import { UserManagementModal } from '../modals/UserManagementModal.jsx';
@@ -168,9 +169,9 @@ function NativeShortcutHelp({ prompt }) {
 
 function CreateProjectPrompt({ prompt, complete, callParent }) {
   const starters = Array.isArray(prompt.starters) ? prompt.starters : [];
-  const [templateId, setTemplateId] = useState(prompt.defaultTemplateId || starters[0]?.id || 'blank');
+  const [templateId, setTemplateId] = useState(prompt.defaultTemplateId || 'blank');
   const selectedStarter = starters.find((starter) => starter.id === templateId);
-  const [name, setName] = useState(prompt.defaultName || selectedStarter?.name || '');
+  const [name, setName] = useState(prompt.defaultName || '');
   const [nameEdited, setNameEdited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -180,7 +181,7 @@ function CreateProjectPrompt({ prompt, complete, callParent }) {
     setBusy(true);
     setError('');
     try {
-      await callParent('projects-create-from-template', { name: name.trim(), templateId });
+      await callParent('projects-create-from-template', { name: name.trim(), templateId, nameEdited });
       complete(null);
     } catch (reason) {
       setError(reason?.message || 'Could not create the project.');
@@ -191,7 +192,7 @@ function CreateProjectPrompt({ prompt, complete, callParent }) {
     <label className="desktop-prompt-field"><span>Project name</span><input autoFocus maxLength={64} value={name} disabled={busy} onChange={(event) => { setName(event.target.value); setNameEdited(true); }} /></label>
     <div className="desktop-create-project-starters" role="radiogroup" aria-label="Project starter">{starters.map((starter) => {
       const Icon = ({ blank: Plus, ticket: Ticket, leveling: TrendingUp, moderation: ShieldCheck, basic: Bot, utility: Braces })[starter.id] || PackageOpen;
-      return <button key={starter.id} type="button" role="radio" aria-checked={templateId === starter.id} disabled={busy} className={`splash-project-template${templateId === starter.id ? ' is-selected' : ''}`} onClick={() => { setTemplateId(starter.id); if (!nameEdited) setName(starter.name); }}><Icon size={16} /><span><strong>{starter.name}</strong><small>{starter.description}</small></span></button>;
+      return <button key={starter.id} type="button" role="radio" aria-checked={templateId === starter.id} disabled={busy} className={`splash-project-template${templateId === starter.id ? ' is-selected' : ''}`} onClick={() => { setTemplateId(starter.id); if (!nameEdited) setName(starter.id === 'blank' ? '' : suggestAvailableProjectName(starter.name, prompt.existingProjectNames || [])); setError(''); }}><Icon size={16} /><span><strong>{starter.name}</strong><small>{starter.description}</small></span></button>;
     })}</div>
     {error && <p className="desktop-prompt-error" role="alert">{error}</p>}
     <footer className="desktop-prompt-actions"><button type="button" className="studio-button studio-button-secondary desktop-prompt-button" onClick={() => complete(null)} disabled={busy}>Cancel</button><button type="submit" className="studio-button studio-button-primary desktop-prompt-button" disabled={busy || !name.trim() || !selectedStarter}>{busy ? 'Creating…' : 'Create project'}</button></footer>
@@ -569,7 +570,10 @@ function DesktopPromptApp() {
     let unlistenLoad;
     const applyPrompt = (data) => {
       if (cancelled) return;
-      if (data?.clientContext) window.__ARC_STUDIO_CONFIG__ = data.clientContext;
+      if (data?.clientContext) {
+        window.__ARC_STUDIO_CONFIG__ = data.clientContext;
+        window.__ARC_ACTIVE_PROJECT_ID__ = data.clientContext.startupProjectId || '';
+      }
       const theme = data?.theme === 'light' || data?.theme === 'dark' ? data.theme : readTheme();
       document.documentElement.dataset.theme = theme;
       document.body.dataset.theme = theme;
