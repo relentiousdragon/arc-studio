@@ -26,7 +26,6 @@ for attribution and are not included in the runtime application.
 | `dayjs` | 1.11.23 | MIT |
 | `dotenv` | 16.6.1 | BSD-2-Clause |
 | `emoji-picker-react` | 4.22.3 | MIT |
-| `expr-eval` | 2.0.2 | MIT |
 | `express` | 4.22.3 | MIT |
 | `falling-leaves` | 0.1.0 | MIT |
 | `lucide-react` | 0.475.0 | ISC |
