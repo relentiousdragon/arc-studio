@@ -24,11 +24,11 @@ Create your Discord bot then export code to run it anywhere on the node.js runti
   <img alt="JavaScript" height="32" src="https://cdn.simpleicons.org/javascript/F7DF1E" />
   <img alt="React" height="32" src="https://cdn.simpleicons.org/react/61DAFB" />
   <img alt="HTML5" height="32" src="https://cdn.simpleicons.org/html5/E34F26" />
-  <img alt="CSS3" height="32" src="https://cdn.simpleicons.org/css3/1572B6" />
+  <img alt="CSS3" height="32" src="docs/images/stack-css3.svg" />
   <img alt="Vite" height="32" src="https://cdn.simpleicons.org/vite/646CFF" />
   <img alt="Node.js" height="32" src="https://cdn.simpleicons.org/nodedotjs/339933" />
   <img alt="Express" height="32" src="https://cdn.simpleicons.org/express/2E7D32" />
-  <img alt="WebSocket" height="32" src="https://cdn.simpleicons.org/websocket/4A90E2" />
+  <img alt="WebSocket" height="32" src="docs/images/stack-websocket.svg" />
   <img alt="Rust" height="32" src="https://cdn.simpleicons.org/rust/DEA584" />
   <img alt="Tauri" height="32" src="https://cdn.simpleicons.org/tauri/24C8DB" />
   🧀 🍝 ❤️
