@@ -1591,7 +1591,7 @@ function renderNodeConfig(node, nodeDef, update, graphVariables, callableGraphs,
       {!isConnected("expression") && (
         <>
           <FallbackField label="Expression"><input value={node.data?.expression ?? getInputDefault(node.type, "expression")} onChange={(event) => update('expression', event.target.value)} onPointerDown={(event) => event.stopPropagation()} placeholder="Used when unconnected" aria-label="Expression" /></FallbackField>
-          <span className="node-config-hint">See <a href="https://github.com/silentmatt/expr-eval/blob/master/README.md#expression-syntax" target="_blank" rel="noopener noreferrer">github.com/silentmatt/expr-eval</a> for available syntax.</span>
+          <span className="node-config-hint">Supports arithmetic, parentheses, constants, and functions such as sqrt, min, and max.</span>
         </>
       )}
     </div>
