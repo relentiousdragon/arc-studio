@@ -15,12 +15,8 @@
       {
         "create": false,
         "title": "ARC Studio",
-        "titleBarStyle": "Overlay",
+        "titleBarStyle": "Visible",
         "hiddenTitle": false,
-        "trafficLightPosition": {
-          "x": 17,
-          "y": 20
-        },
         "decorations": true,
         "width": 1440,
         "height": 900,
