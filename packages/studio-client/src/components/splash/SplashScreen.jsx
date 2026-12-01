@@ -145,7 +145,6 @@ export function SplashScreen({
   const [recoveryPassword, setRecoveryPassword] = useState('');
   const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState('');
   const [recoveryMessage, setRecoveryMessage] = useState('');
-  const [ownerResetPromptForUsername, setOwnerResetPromptForUsername] = useState('');
   const [passwordChangeSession, setPasswordChangeSession] = useState(null);
   const [workspaceChoice, setWorkspaceChoice] = useState(() => startOnRemoteWorkspace ? 'remote' : workspaceMode);
   const [showWorkspaceUrl, setShowWorkspaceUrl] = useState(() => startOnRemoteWorkspace || workspaceMode !== 'remote');
@@ -190,7 +189,6 @@ export function SplashScreen({
   })();
 
   const [rememberedProfile, setRememberedProfile] = useState(null);
-  const [validatingRememberedUser, setValidatingRememberedUser] = useState(false);
 
   useEffect(() => {
     setWorkspaceChoice(startOnRemoteWorkspace ? 'remote' : workspaceMode);
@@ -241,7 +239,6 @@ export function SplashScreen({
   useEffect(() => {
     if (needsSetup || (desktopMode && (workspaceMode === 'local' || workspaceChoice === 'local'))) {
       setRememberedProfile(null);
-      setValidatingRememberedUser(false);
       return undefined;
     }
     let candidate = '';
@@ -260,32 +257,9 @@ export function SplashScreen({
       setRememberedProfile(null);
       return undefined;
     }
-
-    let cancelled = false;
-    setValidatingRememberedUser(true);
-    fetch(apiUrl(`/api/auth/user-profile?username=${encodeURIComponent(candidate)}`))
-      .then((res) => (res.ok ? res.json() : { exists: false }))
-      .then((data) => {
-        if (cancelled) return;
-        if (data.exists) {
-          setRememberedProfile(data);
-          setUsername(data.username);
-        } else {
-          setRememberedProfile(null);
-          try {
-            if (rememberedUserStorageKey) localStorage.removeItem(rememberedUserStorageKey);
-            localStorage.removeItem('arc_last_user');
-          } catch {}
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setRememberedProfile(null);
-      })
-      .finally(() => {
-        if (!cancelled) setValidatingRememberedUser(false);
-      });
-
-    return () => { cancelled = true; };
+    setRememberedProfile({ username: candidate, id: candidate });
+    setUsername(candidate);
+    return undefined;
   }, [needsSetup, workspaceChoice, workspaceMode, rememberedUserStorageKey, credentialOrigin, localAccountUsername]);
 
   const handleSwitchAccount = () => {
@@ -606,10 +580,8 @@ export function SplashScreen({
       } while (!controller.signal.aborted);
       arcEvents.emit('toast:notify', { id: 'arc-login-session-wait', title: '', message: '', type: 'info', duration: 1, persistent: false });
       if (!response.ok) {
-        setOwnerResetPromptForUsername(!desktopMode && data.ownerPasswordIncorrect === true ? username.trim().toLowerCase() : '');
         throw new Error(data.error || (needsSetup ? 'Setup could not be completed.' : 'Invalid username or password.'));
       }
-      setOwnerResetPromptForUsername('');
       if (typeof data.token !== 'string' || !data.user) throw new Error('The workspace returned an invalid sign-in response.');
       if (desktopMode && workspaceMode === 'local') {
         try { localStorage.setItem('arc_local_owner_login_seen', 'true'); } catch {}
@@ -817,7 +789,7 @@ export function SplashScreen({
   const resetPassParams = new URLSearchParams(window.location.search);
   const resetPassRequested = !desktopMode && (resetPassParams.get('reset_pass') === 'true' || resetPassParams.get('resetPass') === 'true');
   const showMasterPasswordReset = !desktopMode && !needsSetup && canResetPrimaryAdminWithMasterKey
-    && (resetPassRequested || Boolean(ownerResetPromptForUsername && ownerResetPromptForUsername === username.trim().toLowerCase()));
+    && (resetPassRequested || error === 'Invalid username or password.');
   const remotePending = desktopMode && workspaceChoice === 'remote' && showWorkspaceUrl;
   const startupError = desktopMode && workspaceMode === 'local' ? desktopConfig.startupError : null;
   const documentsPermissionRequired = String(startupError || '').startsWith('ARC_DOCUMENTS_PERMISSION_REQUIRED:');
