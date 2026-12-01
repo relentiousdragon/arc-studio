@@ -1466,6 +1466,10 @@ export function NodeCanvas({
     const container = containerRef.current;
     if (!container) return undefined;
     const onWheel = (event) => {
+      if (Date.now() < Number(window.__arcDockWheelGuardUntil || 0)) {
+        event.preventDefault();
+        return;
+      }
       const menuOpen = Boolean(document.querySelector('.canvas-context-menu, .arc-dropdown.is-open'));
       if (menuOpen) {
         if (event.target instanceof Element && event.target.closest('.arc-dropdown')) return;
@@ -1492,7 +1496,11 @@ export function NodeCanvas({
             const canScrollX = event.deltaX < 0
               ? scrollArea.scrollLeft > 0
               : event.deltaX > 0 && scrollArea.scrollLeft + scrollArea.clientWidth < scrollArea.scrollWidth - 1;
-            if ((canScrollY || canScrollX) && !event.ctrlKey && !event.metaKey && !event.shiftKey) return;
+            if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
+              if (canScrollY || canScrollX) return;
+              event.preventDefault();
+              return;
+            }
           }
           scrollArea = scrollArea.parentElement;
         }
@@ -2943,7 +2951,8 @@ export function NodeCanvas({
       const activeDrag = draggingNodeRef.current;
       const pointer = pointerPositionRef.current;
       const container = containerRef.current;
-      if (activeDrag?.historyStarted && !activeDrag.released && pointer && container && document.visibilityState !== 'hidden') {
+      const shouldEdgePan = Boolean(activeDrag?.historyStarted && !activeDrag.released || selectionStartRef.current || connectingWire);
+      if (shouldEdgePan && pointer && container && document.visibilityState !== 'hidden') {
         const bounds = canvasGeometryRef.current.bounds;
         const edgeSize = 56;
         const speed = 760;
@@ -2959,13 +2968,27 @@ export function NodeCanvas({
         const deltaPanY = axisVelocity(pointer.y - bounds.top, bounds.height) * elapsed / 1000 / displayScale;
         if (deltaPanX || deltaPanY) {
           const nextPan = { x: viewportRef.current.pan.x + deltaPanX, y: viewportRef.current.pan.y + deltaPanY };
+          viewportRef.current = { ...viewportRef.current, pan: nextPan };
           setPan(nextPan);
-          if (!activeDrag.historyStarted) onHistoryGroupStart?.();
-          const deltaX = ((pointer.x - activeDrag.startX) / displayScale - (nextPan.x - activeDrag.startPan.x)) / zoom;
-          const deltaY = ((pointer.y - activeDrag.startY) / displayScale - (nextPan.y - activeDrag.startPan.y)) / zoom;
-          const x = snapToGrid ? Math.round((activeDrag.initialX + deltaX) / GRID_SIZE) * GRID_SIZE : activeDrag.initialX + deltaX;
-          const y = snapToGrid ? Math.round((activeDrag.initialY + deltaY) / GRID_SIZE) * GRID_SIZE : activeDrag.initialY + deltaY;
-          setDraggingNode((current) => current ? { ...current, historyStarted: true, deltaX: x - current.initialX, deltaY: y - current.initialY } : current);
+          if (activeDrag?.historyStarted && !activeDrag.released) {
+            const deltaX = ((pointer.x - activeDrag.startX) / displayScale - (nextPan.x - activeDrag.startPan.x)) / zoom;
+            const deltaY = ((pointer.y - activeDrag.startY) / displayScale - (nextPan.y - activeDrag.startPan.y)) / zoom;
+            const x = snapToGrid ? Math.round((activeDrag.initialX + deltaX) / GRID_SIZE) * GRID_SIZE : activeDrag.initialX + deltaX;
+            const y = snapToGrid ? Math.round((activeDrag.initialY + deltaY) / GRID_SIZE) * GRID_SIZE : activeDrag.initialY + deltaY;
+            setDraggingNode((current) => current ? { ...current, historyStarted: true, deltaX: x - current.initialX, deltaY: y - current.initialY } : current);
+          }
+          if (selectionStartRef.current) {
+            const marqueeScale = viewportRef.current.zoom * displayScale;
+            setSelectionBox((current) => current ? {
+              ...current,
+              x2: current.x2 - deltaPanX * marqueeScale,
+              y2: current.y2 - deltaPanY * marqueeScale
+            } : current);
+          }
+          if (connectingWire) {
+            const point = { x: ((pointer.x - bounds.left) / displayScale - nextPan.x) / viewportRef.current.zoom, y: ((pointer.y - bounds.top) / displayScale - nextPan.y) / viewportRef.current.zoom };
+            setConnectingWire((current) => current ? { ...current, currentPos: point } : current);
+          }
         }
       } else autoPanFrameTimeRef.current = 0;
 
