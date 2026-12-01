@@ -173,7 +173,7 @@ export function TopBar({
         <button disabled={isWorkspaceLoading} onClick={() => { onAddFunctionGraph?.(); setNewGraphMenu(null); }}><Calculator size={14} /> New function graph</button>
         <button onClick={() => { onNewEmbed?.(); setNewGraphMenu(null); }}><Sparkles size={14} /> New embed graph</button>
         {graphTemplates.length > 0 && <>
-          <div className="context-menu-heading" data-native-submenu><BookmarkPlus size={13} /> Templates</div>
+          <div className="context-menu-heading" data-native-submenu>Templates</div>
           {graphTemplates.slice(0, 4).map((template) => <button key={template.id} onClick={() => { onUseTemplate?.(template); setNewGraphMenu(null); }}><FilePlus2 size={14} /><span className="context-menu-item-label">{template.name || 'Untitled template'}</span></button>)}
         </>}
       </div>, document.body)}
