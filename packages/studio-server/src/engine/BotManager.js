@@ -155,6 +155,7 @@ export class BotManager {
     const directory = this.projectStore.directory(this.project.id);
     this.projectDir = directory;
     this.graphStorePath = path.join(directory, 'graphs.json');
+    this.graphStoreDirectory = path.join(directory, 'graphs');
     this.graphLibraryPath = path.join(directory, 'graph-library.json');
     this.botConfigPath = path.join(directory, 'bot-config.json');
     this.statisticsStorePath = path.join(directory, 'statistics.json');
@@ -744,6 +745,23 @@ export class BotManager {
 
   loadSavedGraphs() {
     try {
+      if (serverConfig.desktopMode && fs.existsSync(this.graphStoreDirectory)) {
+        const entries = fs.readdirSync(this.graphStoreDirectory, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isFile() || !/^[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(entry.name)) continue;
+          const graph = JSON.parse(fs.readFileSync(path.join(this.graphStoreDirectory, entry.name), 'utf8'));
+          if (graph && typeof graph.id === 'string' && `${graph.id}.arcgraph` === entry.name && Array.isArray(graph.nodes) && Array.isArray(graph.connections)) this.graphs.set(graph.id, graph);
+        }
+        try {
+          const index = JSON.parse(fs.readFileSync(path.join(this.graphStoreDirectory, 'index.json'), 'utf8'));
+          if (Array.isArray(index.deletedIds)) this.deletedGraphIds = new Set(index.deletedIds.filter((id) => typeof id === 'string'));
+        } catch {}
+        if (this.graphs.size) {
+          for (const id of this.deletedGraphIds) this.graphs.delete(id);
+          if (fs.existsSync(this.graphStorePath)) this.persistGraphs();
+          return;
+        }
+      }
       if (!fs.existsSync(this.graphStorePath)) return;
       const stored = JSON.parse(fs.readFileSync(this.graphStorePath, 'utf8'));
       const savedGraphs = Array.isArray(stored) ? stored : stored.graphs;
@@ -758,12 +776,35 @@ export class BotManager {
         this.deletedGraphIds = new Set(stored.deletedIds.filter((id) => typeof id === 'string'));
         for (const id of this.deletedGraphIds) this.graphs.delete(id);
       }
+      if (serverConfig.desktopMode) this.persistGraphs();
     } catch (error) {
       this.log('ERROR', `Could not load saved graphs: ${error.message}`);
     }
   }
 
   persistGraphs() {
+    if (serverConfig.desktopMode) {
+      fs.mkdirSync(this.graphStoreDirectory, { recursive: true, mode: 0o700 });
+      const written = new Set();
+      for (const graph of this.getGraphs()) {
+        if (!graph || typeof graph.id !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(graph.id)) throw new TypeError('A graph has an invalid file ID.');
+        const filename = `${graph.id}.arcgraph`;
+        const target = path.join(this.graphStoreDirectory, filename);
+        const temporary = path.join(this.graphStoreDirectory, `.${filename}.tmp`);
+        fs.writeFileSync(temporary, JSON.stringify(graph, null, 2), { mode: 0o600 });
+        fs.renameSync(temporary, target);
+        written.add(filename);
+      }
+      const indexPath = path.join(this.graphStoreDirectory, 'index.json');
+      const indexTemporary = `${indexPath}.tmp`;
+      fs.writeFileSync(indexTemporary, JSON.stringify({ deletedIds: [...this.deletedGraphIds] }, null, 2), { mode: 0o600 });
+      fs.renameSync(indexTemporary, indexPath);
+      for (const entry of fs.readdirSync(this.graphStoreDirectory, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith('.arcgraph') && !written.has(entry.name)) fs.rmSync(path.join(this.graphStoreDirectory, entry.name), { force: true });
+      }
+      try { fs.rmSync(this.graphStorePath, { force: true }); } catch {}
+      return;
+    }
     fs.mkdirSync(path.dirname(this.graphStorePath), { recursive: true, mode: 0o700 });
     const temporaryPath = `${this.graphStorePath}.tmp`;
     fs.writeFileSync(temporaryPath, JSON.stringify({
