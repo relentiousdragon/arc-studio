@@ -145,6 +145,8 @@ export function SplashScreen({
   const [recoveryPassword, setRecoveryPassword] = useState('');
   const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState('');
   const [recoveryMessage, setRecoveryMessage] = useState('');
+  const [recoveryFailedAttempts, setRecoveryFailedAttempts] = useState(0);
+  const [forgotPasswordHelpOpen, setForgotPasswordHelpOpen] = useState(false);
   const [passwordChangeSession, setPasswordChangeSession] = useState(null);
   const [workspaceChoice, setWorkspaceChoice] = useState(() => startOnRemoteWorkspace ? 'remote' : workspaceMode);
   const [showWorkspaceUrl, setShowWorkspaceUrl] = useState(() => startOnRemoteWorkspace || workspaceMode !== 'remote');
@@ -257,13 +259,39 @@ export function SplashScreen({
       setRememberedProfile(null);
       return undefined;
     }
-    setRememberedProfile({ username: candidate, id: candidate });
+    let savedProfile = null;
+    try {
+      const parsedProfile = JSON.parse(localStorage.getItem('arc_last_user_profile') || 'null');
+      if (typeof parsedProfile?.username === 'string' && parsedProfile.username.trim().toLowerCase() === candidate.toLowerCase()) savedProfile = parsedProfile;
+    } catch {}
+    setRememberedProfile({ username: candidate, id: candidate, ...(savedProfile ? {
+      isPrimaryAdmin: savedProfile.isPrimaryAdmin === true,
+      role: typeof savedProfile.role === 'string' ? savedProfile.role : ''
+    } : {}) });
     setUsername(candidate);
     return undefined;
   }, [needsSetup, workspaceChoice, workspaceMode, rememberedUserStorageKey, credentialOrigin, localAccountUsername]);
 
+  const rememberSignedInWebUser = (user, fallbackUsername = '') => {
+    if (desktopMode) return;
+    const signedInUsername = String(user?.username || fallbackUsername).trim();
+    if (!signedInUsername) return;
+    const profile = {
+      username: signedInUsername,
+      isPrimaryAdmin: user?.isPrimaryAdmin === true,
+      role: typeof user?.role === 'string' ? user.role : ''
+    };
+    try {
+      if (rememberedUserStorageKey) localStorage.setItem(rememberedUserStorageKey, signedInUsername);
+      localStorage.setItem('arc_last_user', signedInUsername);
+      localStorage.setItem('arc_last_user_profile', JSON.stringify(profile));
+    } catch {}
+    setRememberedProfile({ ...profile, id: signedInUsername });
+  };
+
   const handleSwitchAccount = () => {
     setRememberedProfile(null);
+    setRecoveryFailedAttempts(0);
     setUsername('');
     lastLocalUsernameRef.current = '';
     setPassword('');
@@ -272,6 +300,7 @@ export function SplashScreen({
     try {
       if (rememberedUserStorageKey) localStorage.removeItem(rememberedUserStorageKey);
       localStorage.removeItem('arc_last_user');
+      localStorage.removeItem('arc_last_user_profile');
       if (desktopMode && workspaceChoice === 'local') {
         localStorage.removeItem('arc_local_username');
       }
@@ -580,9 +609,18 @@ export function SplashScreen({
       } while (!controller.signal.aborted);
       arcEvents.emit('toast:notify', { id: 'arc-login-session-wait', title: '', message: '', type: 'info', duration: 1, persistent: false });
       if (!response.ok) {
+        const rememberedUsername = String(rememberedProfile?.username || '').trim().toLowerCase();
+        const submittedUsername = String(username || '').trim().toLowerCase();
+        if (!desktopMode && data.error === 'Invalid username or password.' && rememberedUsername && submittedUsername === rememberedUsername) {
+          setRecoveryFailedAttempts((attempts) => attempts + 1);
+        } else {
+          setRecoveryFailedAttempts(0);
+        }
         throw new Error(data.error || (needsSetup ? 'Setup could not be completed.' : 'Invalid username or password.'));
       }
+      setRecoveryFailedAttempts(0);
       if (typeof data.token !== 'string' || !data.user) throw new Error('The workspace returned an invalid sign-in response.');
+      rememberSignedInWebUser(data.user, username);
       if (desktopMode && workspaceMode === 'local') {
         try { localStorage.setItem('arc_local_owner_login_seen', 'true'); } catch {}
         setHasLocalOwnerLogin(true);
@@ -689,6 +727,7 @@ export function SplashScreen({
           arcEvents.emit('toast:notify', { id: 'arc-login-session-wait', title: 'Please wait', message: 'Signing out the other session.', type: 'info', loading: true, persistent: true });
         }
       });
+      rememberSignedInWebUser(result.user);
       await onAuthComplete?.(result.token, result.user, true);
       arcEvents.emit('toast:notify', { title: 'Welcome back', message: result.user?.username || '', type: 'success' });
     } catch (error) {
@@ -788,8 +827,13 @@ export function SplashScreen({
   const setupCredential = needsSetup && !(desktopMode && workspaceMode === 'local') && setupStep === 1;
   const resetPassParams = new URLSearchParams(window.location.search);
   const resetPassRequested = !desktopMode && (resetPassParams.get('reset_pass') === 'true' || resetPassParams.get('resetPass') === 'true');
+  const hasPreviousLogin = Boolean(rememberedProfile?.username)
+    && rememberedProfile.username.trim().toLowerCase() === username.trim().toLowerCase();
+  const hasPreviousOwnerLogin = hasPreviousLogin && rememberedProfile.isPrimaryAdmin === true;
+  const hasPreviousNonOwnerLogin = hasPreviousLogin && rememberedProfile.isPrimaryAdmin === false;
   const showMasterPasswordReset = !desktopMode && !needsSetup && canResetPrimaryAdminWithMasterKey
-    && (resetPassRequested || error === 'Invalid username or password.');
+    && hasPreviousOwnerLogin && (resetPassRequested || recoveryFailedAttempts >= 3);
+  const showNonOwnerPasswordHelp = !desktopMode && !needsSetup && hasPreviousNonOwnerLogin && recoveryFailedAttempts >= 3;
   const remotePending = desktopMode && workspaceChoice === 'remote' && showWorkspaceUrl;
   const startupError = desktopMode && workspaceMode === 'local' ? desktopConfig.startupError : null;
   const documentsPermissionRequired = String(startupError || '').startsWith('ARC_DOCUMENTS_PERMISSION_REQUIRED:');
@@ -973,20 +1017,21 @@ export function SplashScreen({
                   <>
                     <label className="field-label" htmlFor="username">{desktopMode && workspaceMode === 'local' && needsSetup ? 'Owner username' : 'Username'}</label>
                     <div ref={(element) => { fieldRefs.current.username = element; }} className={`auth-input-wrap ${fieldErrors.username ? 'has-error' : ''} ${desktopMode && workspaceMode === 'local' && !localUsernameEditable ? 'is-readonly' : ''}`}>
-                      <input id="username" name="username" autoFocus={!needsSetup && !(desktopMode && workspaceMode === 'local')} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck="false" value={username} disabled={desktopMode && workspaceMode === 'local' && !localUsernameEditable} onChange={(event) => { updateField('username', setUsername)(event); setOwnerResetPromptForUsername(''); if (desktopMode && workspaceMode === 'remote' && usernameStorageKey) { try { localStorage.setItem(usernameStorageKey, event.target.value); } catch {} } }} placeholder="Username" aria-invalid={Boolean(fieldErrors.username)} />
+                      <input id="username" name="username" autoFocus={!needsSetup && !(desktopMode && workspaceMode === 'local')} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck="false" value={username} disabled={desktopMode && workspaceMode === 'local' && !localUsernameEditable} onChange={(event) => { updateField('username', setUsername)(event); setRecoveryFailedAttempts(0); if (desktopMode && workspaceMode === 'remote' && usernameStorageKey) { try { localStorage.setItem(usernameStorageKey, event.target.value); } catch {} } }} placeholder="Username" aria-invalid={Boolean(fieldErrors.username)} />
                       {desktopMode && workspaceMode === 'local' && <button className="auth-edit-username" type="button" onClick={() => setLocalUsernameEditable((editable) => !editable)} aria-label={localUsernameEditable ? 'Lock username field' : 'Edit username'} title={localUsernameEditable ? 'Done editing username' : 'Edit username'}>{localUsernameEditable ? 'Done' : <><Pencil size={13} /> Edit</>}</button>}
                     </div>
                     {fieldErrors.username && <p className="auth-field-error" role="alert">{fieldErrors.username}</p>}
                   </>
                 )}
                 <label className="field-label" htmlFor="password">Password</label>
-                <div ref={(element) => { fieldRefs.current.password = element; }} className={`auth-input-wrap ${fieldErrors.password ? 'has-error' : ''}`}><LockKeyhole size={16} /><input id="password" name="password" type={showPassword ? 'text' : 'password'} autoFocus={!needsSetup && (showRememberedUserCard || (desktopMode && workspaceMode === 'local'))} autoComplete={needsSetup ? 'new-password' : 'current-password'} autoCapitalize="none" autoCorrect="off" spellCheck="false" value={password} onChange={(event) => { updateField('password', setPassword)(event); setOwnerResetPromptForUsername(''); }} placeholder="Password" aria-invalid={Boolean(fieldErrors.password)} /><button className="auth-reveal" type="button" onClick={() => setShowPassword((show) => !show)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={15} /> : <Eye size={15} />}</button></div>
+                <div ref={(element) => { fieldRefs.current.password = element; }} className={`auth-input-wrap ${fieldErrors.password ? 'has-error' : ''}`}><LockKeyhole size={16} /><input id="password" name="password" type={showPassword ? 'text' : 'password'} autoFocus={!needsSetup && (showRememberedUserCard || (desktopMode && workspaceMode === 'local'))} autoComplete={needsSetup ? 'new-password' : 'current-password'} autoCapitalize="none" autoCorrect="off" spellCheck="false" value={password} onChange={(event) => updateField('password', setPassword)(event)} placeholder="Password" aria-invalid={Boolean(fieldErrors.password)} /><button className="auth-reveal" type="button" onClick={() => setShowPassword((show) => !show)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={15} /> : <Eye size={15} />}</button></div>
                 {fieldErrors.password && <p className="auth-field-error" role="alert">{fieldErrors.password}</p>}
                 {desktopMode && workspaceMode === 'remote' && <label className="remember-password"><input type="checkbox" checked={rememberPassword} onChange={(event) => { const checked = event.target.checked; setRememberPassword(checked); try { if (rememberStorageKey) localStorage.setItem(rememberStorageKey, String(checked)); } catch {} if (!checked && credentialOrigin) window.__TAURI_INTERNALS__?.invoke?.('delete_workspace_password', { origin: credentialOrigin }).catch(() => {}); }} /><span>Remember password on this device</span></label>}
                 {desktopMode && workspaceMode === 'local' && !needsSetup && <label className="remember-password"><input type="checkbox" checked={keepLocalSignedIn} onChange={(event) => { const checked = event.target.checked; setKeepLocalSignedIn(checked); try { localStorage.setItem('arc_local_keep_signed_in', String(checked)); if (!checked) localStorage.removeItem('arc_local_session_token'); } catch {} if (!checked) window.__TAURI_INTERNALS__?.invoke?.('delete_local_session_token').catch(() => {}); }} /><span>Keep me signed in</span></label>}
                 {recoveryMessage && <p className="auth-field-hint" role="status">{recoveryMessage}</p>}
                 {!needsSetup && desktopMode && workspaceMode === 'local' && hasLocalOwnerLogin && <button className="auth-back" type="button" onClick={() => { setRecoveryMode('local'); setError(''); setRecoveryMessage(''); }}>Forgot password?</button>}
                 {showMasterPasswordReset && <button className="auth-back" type="button" onClick={() => { setRecoveryMode('master'); setError(''); setRecoveryMessage(''); }}>Reset owner password with master key</button>}
+                {showNonOwnerPasswordHelp && <button className="auth-back" type="button" onClick={() => setForgotPasswordHelpOpen(true)}>Forgot password?</button>}
                 {needsSetup && <><label className="field-label" htmlFor="confirm-password">Confirm password</label><div ref={(element) => { fieldRefs.current.confirmPassword = element; }} className={`auth-input-wrap ${fieldErrors.confirmPassword ? 'has-error' : ''}`}><LockKeyhole size={16} /><input id="confirm-password" type={showConfirmPassword ? 'text' : 'password'} autoComplete="new-password" autoCapitalize="none" autoCorrect="off" spellCheck="false" value={confirmPassword} onChange={updateField('confirmPassword', setConfirmPassword)} placeholder="Confirm password" aria-invalid={Boolean(fieldErrors.confirmPassword)} /><button className="auth-reveal" type="button" onClick={() => setShowConfirmPassword((show) => !show)} aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}>{showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}</button></div>{fieldErrors.confirmPassword && <p className="auth-field-error" role="alert">{fieldErrors.confirmPassword}</p>}</>}
                 {needsSetup && desktopMode && workspaceMode === 'local' && <label className="remember-password"><input type="checkbox" checked={keepLocalSignedIn} onChange={(event) => { const checked = event.target.checked; setKeepLocalSignedIn(checked); try { localStorage.setItem('arc_local_keep_signed_in', String(checked)); if (!checked) localStorage.removeItem('arc_local_session_token'); } catch {} if (!checked) window.__TAURI_INTERNALS__?.invoke?.('delete_local_session_token').catch(() => {}); }} /><span>Keep me signed in</span></label>}
                 {error && renderInlineError(error)}
@@ -1041,6 +1086,15 @@ export function SplashScreen({
           <p>This client cannot safely load every node feature required by the workspace.</p>
           <pre>{registryCompatibilityDetails}</pre>
         </div>
+      </Modal>
+      <Modal
+        isOpen={forgotPasswordHelpOpen}
+        onClose={() => setForgotPasswordHelpOpen(false)}
+        title="Forgot your password?"
+        subtitle="This workspace does not let users reset their own passwords."
+        footer={<Button onClick={() => setForgotPasswordHelpOpen(false)}>Close</Button>}
+      >
+        <p>Ask the workspace owner or an administrator with account management access to reset your password.</p>
       </Modal>
       <div className="splash-build-info" aria-label={`ARC Studio version ${studioVersion}, ${buildInfo}`}>
         v{studioVersion} · {buildInfo}
