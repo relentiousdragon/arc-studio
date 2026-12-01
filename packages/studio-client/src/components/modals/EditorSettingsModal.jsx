@@ -369,6 +369,8 @@ export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSetting
       <div className="settings-section-heading"><span>Graph chat</span></div>
       <Toggle label="Keep chat visible" description="Keep chat messages on the feed." checked={settings.keepChatMessagesVisible !== false} onChange={(value) => update('keepChatMessagesVisible', value)} />
       <Toggle label="Hide canvas bubbles" description="Keep chat in the feed without canvas bubbles." checked={settings.disableChatBubbles === true} onChange={(value) => update('disableChatBubbles', value)} />
+      <div className="settings-section-heading"><span>Status bar</span></div>
+      <Toggle label="Show workspace latency" description="Show the round trip time to an external workspace." checked={settings.showWorkspaceLatencyInStatusBar !== false} onChange={(value) => update('showWorkspaceLatencyInStatusBar', value)} />
     </div>}
 
     {activeTab === 'logs' && <div className="settings-section settings-tab-content">
