@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { emitTo, listen as listenTauriEvent } from '@tauri-apps/api/event';
 import { GatewayIntentCatalog } from 'chezcord/gateway-events';
 import {
-  Activity, AlertTriangle, Archive, Check, ChevronDown, ChevronLeft, ChevronUp, CircleCheck, CircleX, ClipboardCopy, Cpu, FileText,
+  Activity, AlertTriangle, Archive, Check, ChevronDown, ChevronLeft, ChevronUp, CircleCheck, CircleX, ClipboardCopy, Cpu, FileText, Gauge,
   GitCompare, Globe2, PictureInPicture2, Play, Plus, Save, Search, Server, ShieldCheck, Smile, Square, StepForward, Terminal, Trash2, Upload, X
 } from 'lucide-react';
 import { arcEvents } from '../../core/ArcEvents.js';
@@ -13,18 +13,22 @@ import { onPageBlur } from '../../core/pageFocus.js';
 import { readAppStorage, writeAppStorage } from '../../core/storage.js';
 import { isDesktopPromptActive } from '../../core/desktopPrompts.js';
 import { AnimatedDropdown } from '../ui/CustomControls.jsx';
-import { CharacterLimit } from '../ui/Inputs.jsx';
+import { CharacterLimit, NumberInput, Toggle } from '../ui/Inputs.jsx';
 import { CustomEmoji } from '../ui/CustomEmoji.jsx';
 import { getArcUiScale } from '../../core/uiScale.js';
+import { DEFAULT_RENDERER_DEBUG_SETTINGS } from '../../core/canvasRendererDebugSettings.js';
 import { BuiltInNodeDefinitions } from '../nodes/nodeDefinitions.js';
 import { Modal } from '../ui/Modal.jsx';
 import { DISCORD_PERMISSIONS, permissionsToBitfield, bitfieldToPermissions } from '../nodes/permissionCatalog.js';
+import { CanvasRendererProfiler } from '../canvas/CanvasRendererProfiler.jsx';
 
 const PERMISSION_DROPDOWN_OPTIONS = DISCORD_PERMISSIONS.map((perm) => ({ value: perm.key, label: perm.label }));
 const DEFAULT_MOCK_PERMISSIONS = Object.freeze([
   'ViewChannel', 'SendMessages', 'EmbedLinks', 'AttachFiles', 'ReadMessageHistory', 'UseApplicationCommands', 'AddReactions'
 ]);
 const HTTP_METHOD_OPTIONS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].map((value) => ({ value, label: value }));
+const DOCK_TAB_ORDER = ['console', 'simulator', 'hub'];
+const DEBUG_DOCK_TAB_ORDER = ['console', 'simulator', 'debug', 'hub'];
 
 const EMPTY_DEBUG_VALUES = [];
 //
@@ -174,7 +178,7 @@ function resolveLogNodeTarget(log, activeTabId) {
 }
 
 export function ControlDock({
-  logs = [], botStatus = 'DISCONNECTED', discordAuthWarning = null, botMetrics = {}, botProfile, activeTabId, activeProjectId = '', authToken, onEmojisChange, emojiCacheScope = '', networkOnline = true, cachedAppEmojis = [],
+  logs = [], botStatus = 'DISCONNECTED', discordAuthWarning = null, botMetrics = {}, botProfile, activeTabId, activeProjectId = '', authToken, onEmojisChange, emojiCacheScope = '', networkOnline = true, cachedAppEmojis = [], debugMode = false, settings = {}, onUpdateSettings,
   graphs = [], graphLookup = new Map(), graphValidationReports = [], graphNodes = [], nodeDefinitions = BuiltInNodeDefinitions, compactContextMenus = false, autoResizeDockOnScroll = true, isLocked = false, canControlBot = false, desktopMode = false, consoleOpenRequest = 0, gatewayStartedRequest = 0, commandBrowserRequest = 0, onClearLogs, onStartBot, onStopBot, onEnsureGraphsSaved, onOpenGraph, onTraceLog, onTraceIssue, onIntentSummaryChange, onOpenTextStudio, onOpenChange
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -182,8 +186,13 @@ export function ControlDock({
     onOpenChange?.(isOpen);
   }, [isOpen, onOpenChange]);
   const [activeTab, setActiveTab] = useState('console');
+  const dockTabOrder = debugMode ? DEBUG_DOCK_TAB_ORDER : DOCK_TAB_ORDER;
+  const dockTabOrderRef = useRef(dockTabOrder);
+  dockTabOrderRef.current = dockTabOrder;
+  const rendererDebug = settings.rendererDebug && typeof settings.rendererDebug === 'object' ? settings.rendererDebug : {};
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+  const [canvasDebugContext, setCanvasDebugContext] = useState({});
   const lastConsoleShortcutRequestRef = useRef(consoleOpenRequest);
   const lastGatewayStartedRequestRef = useRef(gatewayStartedRequest);
   useEffect(() => {
@@ -685,7 +694,7 @@ export function ControlDock({
       window.clearTimeout(swipe.endTimer);
       if (dockTabSwipeFrameRef.current) window.cancelAnimationFrame(dockTabSwipeFrameRef.current);
       dockTabSwipeFrameRef.current = 0;
-      const tabOrder = ['console', 'simulator', 'hub'];
+      const tabOrder = dockTabOrderRef.current;
       const tabStep = Math.sign(tabOrder.indexOf(nextTab) - tabOrder.indexOf(swipe.startTab));
       const outgoingOffset = swipe.offset - tabStep * 32;
       const incomingOffset = tabStep * 28;
@@ -730,8 +739,8 @@ export function ControlDock({
       const swipe = dockTabSwipeRef.current;
       if (!swipe || !dockContent) return;
       const width = dockContent.getBoundingClientRect().width;
-      const tabs = ['console', 'simulator', 'hub'];
-      const nextTab = tabs[tabs.indexOf(swipe.startTab) + swipe.direction];
+      const tabOrder = dockTabOrderRef.current;
+      const nextTab = tabOrder[tabOrder.indexOf(swipe.startTab) + swipe.direction];
       const threshold = Math.max(72, Math.min(150, width * 0.2));
       const shouldChangeTab = autoResizeStateRef.current?.isOpen
         && activeTabRef.current === swipe.startTab
@@ -753,7 +762,7 @@ export function ControlDock({
       const state = autoResizeStateRef.current;
       const now = performance.now();
       const target = event.target instanceof Element ? event.target : null;
-      const tabs = ['console', 'simulator', 'hub'];
+      const tabs = dockTabOrderRef.current;
       const absX = Math.abs(event.deltaX);
       const absY = Math.abs(event.deltaY);
       const horizontalCandidate = !state?.isResizing
@@ -855,7 +864,7 @@ export function ControlDock({
         const maximum = Math.max(180, Math.min(viewportHeight - 100, 620));
         const restoreHeight = clamp(Math.max(284, lastExpandedDockHeightRef.current), 180, maximum);
         const hoveredTab = event.target instanceof Element ? event.target.closest('[data-dock-tab]')?.dataset.dockTab : '';
-        const tabToOpen = ['console', 'simulator', 'hub'].includes(hoveredTab) ? hoveredTab : activeTabRef.current;
+        const tabToOpen = dockTabOrderRef.current.includes(hoveredTab) ? hoveredTab : activeTabRef.current;
         setActiveTab(tabToOpen);
         if (tabToOpen === 'console' && consolePopupWindowRef.current) closeConsolePopup();
         dockHeightRef.current = restoreHeight;
@@ -1085,6 +1094,7 @@ export function ControlDock({
   }, [activeTabId, filteredLogs]);
 
   const openTab = (tab) => {
+    if (tab === 'debug' && !debugMode) return;
     setActiveTab(tab);
     if (!isOpen) {
       const scale = getArcUiScale();
@@ -1098,6 +1108,28 @@ export function ControlDock({
     }
     setIsOpen(true);
   };
+
+  useEffect(() => {
+    if (!debugMode) {
+      setCanvasDebugContext({});
+      return undefined;
+    }
+    return arcEvents.on('canvas:debug-context', (context) => setCanvasDebugContext(context || {}));
+  }, [debugMode]);
+
+  useEffect(() => {
+    if (!debugMode && activeTab === 'debug') setActiveTab('console');
+  }, [debugMode, activeTab]);
+
+  const updateRendererDebug = (key, value) => onUpdateSettings?.({
+    ...settings,
+    rendererDebug: { ...rendererDebug, [key]: value }
+  });
+  const updateDebugCanvasSetting = (key, value) => updateRendererDebug(key, value);
+  const resetRendererDebug = () => onUpdateSettings?.({
+    ...settings,
+    rendererDebug: { ...DEFAULT_RENDERER_DEBUG_SETTINGS }
+  });
 
   useEffect(() => {
     if (consoleOpenRequest === lastConsoleShortcutRequestRef.current) return;
@@ -1668,6 +1700,7 @@ export function ControlDock({
         <nav className="dock-tabs" aria-label="Control panels">
           <DockTab tabId="console" active={isOpen && activeTab === 'console'} onClick={() => consolePopupRoot ? closeConsolePopup() : openTab('console')} icon={Terminal} label="Console" count={logs.length} />
           <DockTab tabId="simulator" active={isOpen && activeTab === 'simulator'} onClick={() => openTab('simulator')} icon={Cpu} label="Simulate" />
+          {debugMode && <DockTab tabId="debug" active={isOpen && activeTab === 'debug'} onClick={() => openTab('debug')} icon={Gauge} label="Debug" />}
           <DockTab tabId="hub" active={isOpen && activeTab === 'hub'} onClick={() => openTab('hub')} icon={Smile} label="App" />
         </nav>
         <div className="dock-header-right">
@@ -1677,6 +1710,19 @@ export function ControlDock({
 
       <div className="dock-content" style={{ height: 'calc(var(--dock-height) - 45px)' }}>
         {activeTab === 'console' && !consolePopupRoot && consolePanel}
+
+        {debugMode && <div className="canvas-debug-dock-panel" style={{ display: activeTab === 'debug' ? undefined : 'none' }}>
+          <CanvasRendererProfiler
+            open
+            renderer="arc"
+            context={canvasDebugContext}
+            settings={rendererDebug}
+            canvasSettings={settings}
+            onSettingsChange={updateRendererDebug}
+            onCanvasSettingsChange={updateDebugCanvasSetting}
+            onResetSettings={resetRendererDebug}
+          />
+        </div>}
 
         {activeTab === 'simulator' && <div className="simulator-panel">
           <div className="dock-panel-sidebar">
