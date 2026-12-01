@@ -11961,7 +11961,9 @@ function validateGraph(graph, graphLookup = null, intentSummary = null, projectV
       if (fallbackId) warningNodeIds[message] = fallbackId;
     }
   }
-  return { errors: uniqueErrors, warnings: uniqueWarnings, errorNodeIds, warningNodeIds, issueItems };
+  const nodeLabels = new Map(nodes.map((node) => [node.id, node.label || node.type || 'Node']));
+  const detailedIssueItems = issueItems.map((item) => ({ ...item, nodeName: item.nodeId ? nodeLabels.get(item.nodeId) || '' : '' }));
+  return { errors: uniqueErrors, warnings: uniqueWarnings, errorNodeIds, warningNodeIds, issueItems: detailedIssueItems };
 }
 
 function isPureFunctionNode(type) {
