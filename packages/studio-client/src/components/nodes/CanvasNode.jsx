@@ -40,6 +40,18 @@ const componentsV2PropertyOptions = [
   { value: 'accessory.url', label: 'Accessory URL' },
   { value: 'accessory.customId', label: 'Accessory custom ID' }
 ];
+const MATH_EXPRESSION_SUGGESTIONS = [
+  { key: 'abs(-5)', label: 'Absolute value', desc: 'Returns the distance from zero.' },
+  { key: 'sqrt(9)', label: 'Square root', desc: 'Returns the square root.' },
+  { key: 'round(3.14159, 2)', label: 'Round', desc: 'Rounds to the requested decimal places.' },
+  { key: 'min(3, 7)', label: 'Minimum', desc: 'Returns the smallest value.' },
+  { key: 'max(3, 7)', label: 'Maximum', desc: 'Returns the largest value.' },
+  { key: 'clamp(5, 0, 10)', label: 'Clamp', desc: 'Keeps a value within a range.' },
+  { key: 'lerp(0, 10, 0.5)', label: 'Interpolate', desc: 'Finds a value between two numbers.' },
+  { key: 'sin(pi / 2)', label: 'Sine', desc: 'Uses radians.' },
+  { key: 'pi', label: 'Pi', desc: 'A built in numeric constant.' },
+  { key: 'e', label: 'Euler’s number', desc: 'A built in numeric constant.' }
+];
 
 export { MODIFY_COMPONENT_STYLE_OPTIONS, DISCORD_OBJECT_PROPERTIES };
 export { resolveInferredObjectProperties };
@@ -1590,7 +1602,7 @@ function renderNodeConfig(node, nodeDef, update, graphVariables, callableGraphs,
     return <div className="node-config node-config-stack">
       {!isConnected("expression") && (
         <>
-          <FallbackField label="Expression"><input value={node.data?.expression ?? getInputDefault(node.type, "expression")} onChange={(event) => update('expression', event.target.value)} onPointerDown={(event) => event.stopPropagation()} placeholder="Used when unconnected" aria-label="Expression" /></FallbackField>
+          <FallbackField label="Expression"><PropertySuggestInput value={node.data?.expression ?? getInputDefault(node.type, "expression")} onChange={(value) => update('expression', value)} suggestions={MATH_EXPRESSION_SUGGESTIONS} placeholder="Try sqrt(9) or 2 * pi" ariaLabel="Math expression" /></FallbackField>
           <span className="node-config-hint">Supports arithmetic, parentheses, constants, and functions such as sqrt, min, and max.</span>
         </>
       )}
