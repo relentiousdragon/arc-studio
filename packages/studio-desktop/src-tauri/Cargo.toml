@@ -5,6 +5,7 @@ description = "ARC Studio desktop application"
 license = "Apache-2.0"
 authors = ["ARC Studio Contributors"]
 edition = "2021"
+rust-version = "1.94"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
