@@ -15,8 +15,19 @@ import { createSearchIndex } from '../palette/nodeSearch.js';
 import { readLibraryUsage, recordLibraryItemUsage } from '../../core/libraryUsage.js';
 import { mediaKind } from '../ui/mediaTypes.js';
 import { showDesktopPrompt } from '../../core/desktopPrompts.js';
+import { DEFAULT_SHORTCUTS, formatShortcut } from '../../core/shortcuts.js';
 
 export { recordLibraryItemUsage };
+
+function LibraryShortcutHint({ action, shortcuts, platform }) {
+  const binding = shortcuts?.[action] ?? DEFAULT_SHORTCUTS[action];
+  if (!binding) return null;
+  const display = formatShortcut(binding, platform);
+  const keys = platform === 'macos'
+    ? display.match(/⌘|⌃|⌥|⇧|Backspace|Delete|Enter|Return|Escape|Esc|Space|Arrow(?:Up|Down|Left|Right)|F\d{1,2}|./g) || []
+    : display.split(/\s*\+\s*/).filter(Boolean);
+  return <span className="context-shortcut" data-shortcut={binding} aria-label={display}>{keys.map((key, index) => <kbd key={`${key}-${index}`}>{key}</kbd>)}</span>;
+}
 
 const EXPANSION_STORAGE_KEY = 'arc_library_expansion_by_project';
 const DEFAULT_EXPANDED_GRAPH_GROUPS = { 'Slash Commands': true, 'Context Commands': true, Messages: true, Components: true, 'Member Events': true, Functions: true, Other: true };
@@ -33,7 +44,7 @@ function readLibraryExpansion() {
 
 export function GraphLibraryPanel({
   graphs = [], graphValidationReports = new Map(), templates = [], snapshots = [], nodePrefabs = [], embedAssets = [], mediaAssets = [], graphVariables = [], graphActivity = [], definitions = BuiltInNodeDefinitions, newNodesUserKey = 'anonymous', defaultGraphId, activeGraph, openGraphIds = [], activeTabId, unsavedGraphIds = [], usageScope = 'default', desktopMode = false, canImportGraph = true, canEditGraphs = true, sidebarWidth = 320, activeSection: activeSectionProp, onActiveSectionChange, onSidebarResize, onClose, onOpenGraph, onOpenGraphReview, onImportGraph, onUseTemplate, onCreateGraph, onCreateFunction, onDeleteGraph, onDeleteGraphs, onDuplicateGraph, onRenameGraph, onSaveGraph, onSaveTemplate, onDeleteTemplate, onSetDefault, onExportGraph, onExportBot, onSetGraphEnabled, exportInProgress = false, onAddNode, onAddPrefab, onDeletePrefab, onCreateEmbed, onCreateComponentsV2, onCreateModal, onOpenEmbed, onOpenModal, onDeleteEmbed, onManageVariables, onManageMedia, onCreateSnapshot, onDeleteSnapshot, onRestoreSnapshot,
-  dockOpen = false
+  dockOpen = false, showFrequentlyUsed = true, shortcuts = {}, shortcutPlatform = 'windows'
 }) {
   const uiScale = getArcUiScale();
   const [query, setQuery] = useState('');
@@ -497,7 +508,7 @@ export function GraphLibraryPanel({
     const onMove = (event) => {
       const drag = pointerDragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
-      if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6) return;
+      if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 10) return;
       drag.active = true;
       event.preventDefault();
       window.__arcLibraryPointerDragActive = true;
@@ -654,10 +665,9 @@ export function GraphLibraryPanel({
 
   const openContextMenu = (event, graph) => {
     event.preventDefault();
+    event.stopPropagation();
     const graphKey = graphSelectionKey(graph);
     const graphKeys = uniqueSelectedGraphKeys.includes(graphKey) ? uniqueSelectedGraphKeys : [graphKey];
-    setSelectedGraphKeys(graphKeys);
-    graphSelectionAnchorRef.current = graphKey;
     setContextMenu({ graph, graphKeys, kind: 'graph', x: event.clientX, y: event.clientY });
   };
 
@@ -720,7 +730,7 @@ export function GraphLibraryPanel({
     } catch {}
   }} onDrop={ignoreLibraryDrop}>
     <SidebarResizeHandle width={sidebarWidth} defaultWidth={320} onResize={onSidebarResize} />
-    <header className="graph-library-header"><span><FolderTree size={15} /> Library</span><div className="graph-library-header-actions">{activeGroupKind && activeGroupNames.length > 0 && <button className="graph-library-expand-all" onClick={toggleAllGroups} aria-label={`${allGroupsExpanded ? 'Collapse' : 'Expand'} all ${activeGroupKind} groups`} title={`${allGroupsExpanded ? 'Collapse' : 'Expand'} all ${activeGroupKind} groups`}><ChevronDown size={12} /><span>{allGroupsExpanded ? 'Collapse all' : 'Expand all'}</span></button>}{activeSection === 'graphs' && <button className="icon-button compact" aria-label="Create graph category" title="Create category" onClick={() => { void openCategoryPrompt('create'); }}><Plus size={14} /></button>}<input ref={importGraphInputRef} type="file" accept=".arcgraph,application/vnd.arc-studio.graph+json" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) onImportGraph?.(file); event.target.value = ''; }} /><button className="icon-button compact" onClick={() => importGraphInputRef.current?.click()} disabled={!canImportGraph} aria-label="Import graph file" title={canImportGraph ? 'Import .arcgraph file' : 'Graph editing access required'}><FileUp size={14} /></button><button className="icon-button compact" onClick={onClose} aria-label="Close graph library"><X size={14} /></button></div></header>
+    <header className="graph-library-header"><span><FolderTree size={15} /> Library</span><div className="graph-library-header-actions">{activeGroupKind && activeGroupNames.length > 0 && <button className="graph-library-expand-all" onClick={toggleAllGroups} aria-label={`${allGroupsExpanded ? 'Collapse' : 'Expand'} all ${activeGroupKind} groups`} title={`${allGroupsExpanded ? 'Collapse' : 'Expand'} all ${activeGroupKind} groups`}><ChevronDown size={12} /><span>{allGroupsExpanded ? 'Collapse all' : 'Expand all'}</span></button>}{activeSection === 'graphs' && <button className="icon-button compact" aria-label="Create graph" title="Create graph" onClick={() => onCreateGraph?.()}><Plus size={14} /></button>}<input ref={importGraphInputRef} type="file" accept=".arcgraph,application/vnd.arc-studio.graph+json" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) onImportGraph?.(file); event.target.value = ''; }} /><button className="icon-button compact" onClick={() => importGraphInputRef.current?.click()} disabled={!canImportGraph} aria-label="Import graph file" title={canImportGraph ? 'Import .arcgraph file' : 'Graph editing access required'}><FileUp size={14} /></button><button className="icon-button compact" onClick={onClose} aria-label="Close graph library"><X size={14} /></button></div></header>
     <div className="graph-library-tabs" role="tablist" aria-label="Library sections">
       {[
         ['graphs', 'Graphs', FolderTree],
@@ -756,7 +766,7 @@ export function GraphLibraryPanel({
     }}>
       {activeSection === 'graphs' && <>
         {uniqueSelectedGraphKeys.length > 0 && <div className="graph-library-selection-hint" role="status"><span>{uniqueSelectedGraphKeys.length} graph{uniqueSelectedGraphKeys.length === 1 ? '' : 's'} selected</span><button type="button" onClick={() => { setSelectedGraphKeys([]); graphSelectionAnchorRef.current = null; }} aria-label="Deselect all graphs">Deselect all</button></div>}
-        {frequentGraphs.length > 0 && <section className="graph-library-frequent">
+        {showFrequentlyUsed && frequentGraphs.length > 0 && <section className="graph-library-frequent">
           <div className="graph-library-section-heading graph-library-subsection"><span><Star size={13} /> Frequently used</span><small>{frequentGraphs.length} / 3</small></div>
           <div className="graph-library-frequent-list">{frequentGraphs.map((graph) => {
             const lastSeen = graphLastSeen.get(graph.id);
@@ -775,7 +785,7 @@ export function GraphLibraryPanel({
               <span role="button" tabIndex={0} className="graph-library-issue is-error" title={`${errorCount} blocking error${errorCount === 1 ? '' : 's'}`} aria-label={`${errorCount} blocking error${errorCount === 1 ? '' : 's'}`} onClick={(event) => { event.stopPropagation(); event.preventDefault(); onOpenGraphReview?.(graph); }} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.stopPropagation(); event.preventDefault(); onOpenGraphReview?.(graph); } }}><AlertCircle size={13} /></span>
             ) : warningCount > 0 ? (
               <span role="button" tabIndex={0} className="graph-library-issue is-warning" title={`${warningCount} review warning${warningCount === 1 ? '' : 's'}`} aria-label={`${warningCount} review warning${warningCount === 1 ? '' : 's'}`} onClick={(event) => { event.stopPropagation(); event.preventDefault(); onOpenGraphReview?.(graph); }} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.stopPropagation(); event.preventDefault(); onOpenGraphReview?.(graph); } }}><AlertTriangle size={13} /></span>
-            ) : null}</span>{lastSeen?.username && <small>{lastSeen.username} · {formatGraphLastSeen(lastSeen.updatedAt)}</small>}</span>{openGraphIds.includes(graph.id) && !active && <span className="graph-library-open-indicator" title="Open in another tab" aria-label="Open in another tab"><Layers size={11} /></span>}</button>;
+            ) : null}</span>{lastSeen?.username && <small>{lastSeen.username} · {formatGraphLastSeen(lastSeen.updatedAt)}</small>}</span></button>;
           })}</div>
         </section>}
         {graphGroups.map(([groupName, items]) => <section data-graph-category={groupName} className={`graph-library-group${categoryDropTarget?.name === groupName ? ` is-drop-${categoryDropTarget.position}` : ''}${graphMoveDropTarget?.name === groupName ? ` is-drop-into${graphMoveDropTarget.disabled ? ' is-drop-disabled' : ''}` : ''}`} key={groupName} onDragOver={(event) => {
@@ -826,7 +836,6 @@ export function GraphLibraryPanel({
             </button>
           </div>
           {(isSearching || expandedGroups[groupName]) && <div className="graph-library-children" role="group">{items.map((graph) => {
-            const isOpen = openGraphIds.includes(graph.id);
             const lastSeen = graphLastSeen.get(graph.id);
             const graphKey = graphSelectionKey(graph);
             const selected = uniqueSelectedGraphKeys.includes(graphKey);
@@ -845,7 +854,7 @@ export function GraphLibraryPanel({
                   <span role="button" tabIndex={0} className="graph-library-issue is-error" title={`${errorCount} blocking error${errorCount === 1 ? '' : 's'}`} aria-label={`${errorCount} blocking error${errorCount === 1 ? '' : 's'}`} onClick={(event) => { event.stopPropagation(); event.preventDefault(); onOpenGraphReview?.(graph); }} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.stopPropagation(); event.preventDefault(); onOpenGraphReview?.(graph); } }}><AlertCircle size={13} /></span>
                 ) : warningCount > 0 ? (
                   <span role="button" tabIndex={0} className="graph-library-issue is-warning" title={`${warningCount} review warning${warningCount === 1 ? '' : 's'}`} aria-label={`${warningCount} review warning${warningCount === 1 ? '' : 's'}`} onClick={(event) => { event.stopPropagation(); event.preventDefault(); onOpenGraphReview?.(graph); }} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.stopPropagation(); event.preventDefault(); onOpenGraphReview?.(graph); } }}><AlertTriangle size={13} /></span>
-                ) : null}</span>{lastSeen?.username && <small>{lastSeen.username} · {formatGraphLastSeen(lastSeen.updatedAt)}</small>}</span>{isOpen && !active && <span className="graph-library-open-indicator" title="Open in another tab" aria-label="Open in another tab"><Layers size={11} /></span>}
+                ) : null}</span>{lastSeen?.username && <small>{lastSeen.username} · {formatGraphLastSeen(lastSeen.updatedAt)}</small>}</span>
               </button>
               <button className="graph-library-more" onClick={(event) => openContextMenu(event, graph)} aria-label={`Actions for ${graph.name || 'graph'}`} title="Graph actions"><MoreHorizontal size={14} /></button>
             </div>;
@@ -861,12 +870,12 @@ export function GraphLibraryPanel({
       </>}
       {activeSection === 'nodes' && <>
         <div className="graph-library-section-heading graph-library-subsection"><span><FileCode2 size={13} /> Node library</span><small>{definitions.filter((node) => !isNodeDefinitionHidden(node)).length}</small></div>
-        <section className="graph-library-frequent">
+        {showFrequentlyUsed && <section className="graph-library-frequent">
           <div className="graph-library-section-heading graph-library-subsection"><span><Star size={13} /> Frequently used</span><small>{frequentNodes.length} / 5</small></div>
           {frequentNodes.length > 0
             ? <div className="graph-library-frequent-list">{frequentNodes.map((node) => renderNodeEntry(node, 'frequent-'))}</div>
             : <div className="graph-library-empty graph-library-frequent-empty">Use or drag nodes to build this list.</div>}
-        </section>
+        </section>}
         {nodeGroups.map(([category, items]) => <section className="graph-library-group" key={category}>
           <button className="graph-library-root graph-library-subroot" onClick={() => { if (!isSearching) updateExpandedGroups('nodes', (current) => ({ ...current, [category]: !current[category] })); }} aria-expanded={isSearching || Boolean(expandedNodeGroups[category])} role="treeitem">
             {isSearching || expandedNodeGroups[category] ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<span>{category}</span><small>{items.length}</small>
@@ -966,6 +975,9 @@ export function GraphLibraryPanel({
     </footer>
     {contextMenu && createPortal(<div ref={contextMenuRef} className="graph-context-menu" style={{ left: contextMenu.x, top: contextMenu.y, transform: `scale(${uiScale})`, transformOrigin: 'top left' }} onPointerDown={(event) => event.stopPropagation()}>
       {contextMenu.kind === 'graph' ? <>
+        <button onClick={() => { setContextMenu(null); onCreateGraph?.(); }}><Plus size={14} /> Create new graph <LibraryShortcutHint action="newBlankGraph" shortcuts={shortcuts} platform={shortcutPlatform} /></button>
+        <button onClick={() => { setContextMenu(null); void openCategoryPrompt('create'); }}><FolderTree size={14} /> Create category</button>
+        <div className="context-menu-heading">Graph actions</div>
         <button onClick={() => { onOpenGraph?.(contextMenu.graph); setContextMenu(null); }}><FileCode2 size={14} /> Open graph</button>
         {desktopMode && unsavedGraphIds.includes(contextMenu.graph.id) && <button onClick={() => { onSaveGraph?.(contextMenu.graph); setContextMenu(null); }}><Save size={14} /> Save graph</button>}
         <button disabled={!canEditGraphs} title={!canEditGraphs ? 'Graph editing access required' : undefined} onClick={() => { onSetGraphEnabled?.(contextMenu.graph, contextMenu.graph.enabled === false); setContextMenu(null); }}>{contextMenu.graph.enabled === false ? <ToggleLeft size={14} /> : <ToggleRight size={14} />} {contextMenu.graph.enabled === false ? 'Enable graph' : 'Disable graph'}</button>
