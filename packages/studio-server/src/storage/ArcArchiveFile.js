@@ -379,9 +379,26 @@ export async function prepareArcProjectImport(archivePath, { password = '', stag
       await verifyEntry(workingPath, entry, item.sha256, signal);
       sources.set(item.name, { archivePath: workingPath, offset: entry.offset, size: entry.size, sha256: item.sha256, mime: item.mime });
     }
+    const declaredGraphs = new Set();
+    for (const item of archive.manifest.graphs || []) {
+      const match = /^graphs\/([A-Za-z0-9_-]{1,160})\.arcgraph$/.exec(item?.name || '');
+      const entry = archive.entries.get(item?.name);
+      if (!match || declaredGraphs.has(item.name) || !entry || !/^[a-f0-9]{64}$/.test(item.sha256 || '')) {
+        throw new TypeError('The project archive has an invalid graph manifest.');
+      }
+      declaredGraphs.add(item.name);
+      await verifyEntry(workingPath, entry, item.sha256, signal);
+      const graphBytes = await readMetadataEntry(workingPath, entry, 'graph');
+      const graph = parseJson(graphBytes, `The project graph ${match[1]} is invalid.`);
+      if (!graph || graph.id !== match[1] || !Array.isArray(graph.nodes) || !Array.isArray(graph.connections)) {
+        throw new TypeError(`The project graph ${match[1]} is invalid.`);
+      }
+      archive.payload.files[item.name] = graph;
+    }
     for (const name of archive.entries.keys()) {
       if (name.startsWith('attachments/') && !declared.has(name)) throw new TypeError('The project archive contains an undeclared attachment.');
-      if (!['manifest.json', 'content.json'].includes(name) && !name.startsWith('attachments/')) throw new TypeError('The project archive contains an unsupported file.');
+      if (name.startsWith('graphs/') && !declaredGraphs.has(name)) throw new TypeError('The project archive contains an undeclared graph file.');
+      if (!['manifest.json', 'content.json'].includes(name) && !name.startsWith('attachments/') && !declaredGraphs.has(name)) throw new TypeError('The project archive contains an unsupported file.');
     }
     for (const name of mediaNames) if (!sources.has(name)) throw new TypeError('The project archive is missing a media file.');
     archive.payload = await restoreInlineAttachments(archive.payload, workingPath, archive.entries, mediaNames, signal);
