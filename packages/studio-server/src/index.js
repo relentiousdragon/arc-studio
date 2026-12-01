@@ -21,7 +21,7 @@ import { NodeDefinitions, NODE_SCHEMA_VERSION, CLIENT_PROTOCOL_VERSION, getNodeR
 import { getNodeRegistryCompatibility, getNodeRegistryRequiredFeatures, NODE_REGISTRY_PROTOCOL_VERSION } from './engine/NodeRegistryContract.js';
 import { isKnownArcStudioClient, readClientAccessSettings } from './security/ClientAccessPolicy.js';
 import { getActiveCollaborators, getCollaboratorColor, MAX_REALTIME_COLLABORATORS } from './engine/CollaborationLimits.js';
-import { applyNodePositions, normalizeNodePositions, rebaseNodePositions } from './engine/LiveGraphPositions.js';
+import { applyNodePositions, MAX_NODE_POSITIONS, normalizeNodePositions, rebaseNodePositions } from './engine/LiveGraphPositions.js';
 import { applyGraphStatePatch, cloneCollaborationValue, mergeConcurrentGraphValue, sameCollaborationValue } from './engine/GraphStatePatch.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -837,7 +837,9 @@ wss.on('connection', (ws, request) => {
         ws.arcToken = msg.token;
         ws.arcClientIdentity = msg.clientIdentity || msg;
         ws.arcUser = { id: user.id, username: user.username, role: user.role, permissions: user.permissions || [] };
-        ws.arcProjectId = projectStore.projects.some((project) => project.id === user.activeProjectId) ? user.activeProjectId : projectStore.activeProjectId;
+        const requestedWindowProjectId = typeof msg.projectId === 'string' && projectStore.projects.some((project) => project.id === msg.projectId) ? msg.projectId : '';
+        ws.arcWindowId = typeof msg.windowId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(msg.windowId) ? msg.windowId : '';
+        ws.arcProjectId = requestedWindowProjectId || (projectStore.projects.some((project) => project.id === user.activeProjectId) ? user.activeProjectId : projectStore.activeProjectId);
         collaborationLastSeen.record(ws.arcProjectId, '', ws.arcUser);
         ws.arcManager = managerForUser({ ...user, activeProjectId: ws.arcProjectId });
         ws.arcColor = assignedColor;
@@ -990,10 +992,10 @@ wss.on('connection', (ws, request) => {
         const projectId = typeof msg.projectId === 'string' && projectStore.projects.some((project) => project.id === msg.projectId) ? msg.projectId : '';
         if (projectId && projectId !== ws.arcProjectId) {
           const owner = userStore.users.find((item) => item.id === ws.arcUser.id);
-          if (owner) owner.activeProjectId = projectId;
+          if (owner && !ws.arcWindowId) owner.activeProjectId = projectId;
           ws.arcProjectId = projectId;
           ws.arcManager = managerForUser({ ...ws.arcUser, activeProjectId: projectId });
-          if (owner) userStore.saveState();
+          if (owner && !ws.arcWindowId) userStore.saveState();
         }
         let graphId = typeof msg.graphId === 'string' && msg.graphId.length <= 100 ? msg.graphId : '';
         if (graphId && ws.arcManager.deletedGraphIds?.has(graphId)) graphId = '';
@@ -1041,13 +1043,21 @@ wss.on('connection', (ws, request) => {
         const actionGraphId = typeof msg.graphId === 'string' ? msg.graphId : '';
         const requestId = typeof msg.requestId === 'string' ? msg.requestId.slice(0, 120) : '';
         const nodeIds = Array.isArray(msg.nodeIds)
-          ? [...new Set(msg.nodeIds.filter((id) => typeof id === 'string' && id.length > 0 && id.length <= 100))].slice(0, 50)
+          ? [...new Set(msg.nodeIds.filter((id) => typeof id === 'string' && id.length > 0 && id.length <= 100))].slice(0, MAX_NODE_POSITIONS)
           : [];
         if (!roomKey || !ws.arcPresence || actionProjectId !== ws.arcPresence.projectId || actionGraphId !== ws.arcPresence.graphId
           || !nodeIds.length || nodeIds.length !== new Set(msg.nodeIds).size) {
           if (msg.type === 'NODE_MOVE_LOCK_REQUEST' && requestId) ws.send(JSON.stringify({
             type: 'NODE_MOVE_LOCK_RESULT',
-            payload: { projectId: actionProjectId, graphId: actionGraphId, requestId, granted: false, message: 'Node movement is unavailable in this graph.' }
+            payload: {
+              projectId: actionProjectId,
+              graphId: actionGraphId,
+              requestId,
+              granted: false,
+              message: Array.isArray(msg.nodeIds) && msg.nodeIds.length > MAX_NODE_POSITIONS
+                ? `Move up to ${MAX_NODE_POSITIONS} nodes at a time.`
+                : 'Node movement is unavailable in this graph.'
+            }
           }));
           return;
         }
@@ -1418,7 +1428,7 @@ wss.on('connection', (ws, request) => {
         const limit = rateGroup === 'studio-draft' ? 30 : rateGroup === 'canvas' ? 90 : 35;
         if (ws.arcActionRates.counts[rateGroup] > limit) return;
         const point = (value) => value && Number.isFinite(value.x) && Number.isFinite(value.y) && Math.abs(value.x) <= 1_000_000 && Math.abs(value.y) <= 1_000_000 ? { x: value.x, y: value.y } : null;
-        const positions = (value) => Array.isArray(value) ? value.slice(0, 50).flatMap((item) => {
+        const positions = (value, limit) => Array.isArray(value) ? value.slice(0, limit).flatMap((item) => {
           if (!item || typeof item.id !== 'string' || item.id.length > 100) return [];
           const position = point(item);
           return position ? [{ id: item.id, x: Math.round(position.x), y: Math.round(position.y) }] : [];
@@ -1460,8 +1470,8 @@ wss.on('connection', (ws, request) => {
           if (Array.isArray(action.selectedNodeIds)) cleanAction.selectedNodeIds = action.selectedNodeIds.filter((id) => typeof id === 'string' && id.length <= 100).slice(0, 2000);
           if (Array.isArray(action.selectedNoteIds)) cleanAction.selectedNoteIds = action.selectedNoteIds.filter((id) => typeof id === 'string' && id.length <= 100).slice(0, 2000);
           if (Array.isArray(action.selectedArrowIds)) cleanAction.selectedArrowIds = action.selectedArrowIds.filter((id) => typeof id === 'string' && id.length <= 100).slice(0, 300);
-          const nodePositions = positions(action.nodePositions);
-          const notePositions = positions(action.notePositions);
+          const nodePositions = positions(action.nodePositions, MAX_NODE_POSITIONS);
+          const notePositions = positions(action.notePositions, 50);
           if (nodePositions.length) cleanAction.nodePositions = nodePositions;
           if (notePositions.length) cleanAction.notePositions = notePositions;
           if (kind === 'selection' && action.selectionRect && typeof action.selectionRect === 'object') {
@@ -1476,7 +1486,7 @@ wss.on('connection', (ws, request) => {
             cleanAction.nodeType = action.nodeType;
             cleanAction.label = typeof action.label === 'string' ? action.label.slice(0, 80) : '';
           }
-          if (kind === 'node-drag' && Array.isArray(action.nodeIds)) cleanAction.nodeIds = action.nodeIds.filter((id) => typeof id === 'string' && id.length <= 100).slice(0, 50);
+          if (kind === 'node-drag' && Array.isArray(action.nodeIds)) cleanAction.nodeIds = action.nodeIds.filter((id) => typeof id === 'string' && id.length <= 100).slice(0, MAX_NODE_POSITIONS);
           if (kind === 'note-drag') {
             if (typeof action.noteId === 'string') cleanAction.noteId = action.noteId.slice(0, 100);
             if (Array.isArray(action.noteIds)) cleanAction.noteIds = action.noteIds.filter((id) => typeof id === 'string' && id.length <= 100).slice(0, 50);
