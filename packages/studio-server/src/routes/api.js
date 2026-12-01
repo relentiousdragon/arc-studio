@@ -562,22 +562,6 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
     }
   });
 
-  router.get('/auth/user-profile', (req, res) => {
-    if (!userStore.isSetupCompleted()) return res.json({ exists: false });
-    const username = String(req.query?.username || '').trim().toLowerCase();
-    if (!username) return res.status(400).json({ error: 'Username is required' });
-    const user = userStore.users.find((u) => String(u.username || '').toLowerCase() === username);
-    if (!user) return res.json({ exists: false });
-    res.json({
-      exists: true,
-      username: user.username,
-      role: user.role,
-      isPrimaryAdmin: Boolean(user.isPrimaryAdmin),
-      avatar: activityAvatarPath(user, serverConfig.sessionSecret),
-      id: user.id
-    });
-  });
-
   router.post('/auth/login', (req, res) => {
     const { username, password, rememberMe, clientBuild } = req.body;
     if (!username || !password) {
@@ -616,8 +600,7 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
       }, session.user);
       res.json({ success: true, ...session });
     } catch (err) {
-      const ownerPasswordIncorrect = !serverConfig.desktopMode && err.ownerPasswordIncorrect === true;
-      res.status(401).json({ error: err.message, ...(ownerPasswordIncorrect ? { ownerPasswordIncorrect: true } : {}) });
+      res.status(401).json({ error: err.message });
     }
   });
 
