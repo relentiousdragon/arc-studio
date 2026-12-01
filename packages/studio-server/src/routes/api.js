@@ -900,6 +900,12 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
   });
   router.use(authMiddleware);
   router.use((req, res, next) => {
+    const requestedProjectId = typeof req.query?.arcProjectId === 'string' ? req.query.arcProjectId : '';
+    const windowId = typeof req.query?.arcWindowId === 'string' ? req.query.arcWindowId : '';
+    req.arcWindowScoped = /^[A-Za-z0-9_-]{1,100}$/.test(windowId);
+    if (requestedProjectId && botManager.projectStore.projects.some((project) => project.id === requestedProjectId)) {
+      req.user = { ...req.user, activeProjectId: requestedProjectId };
+    }
     let manager;
     try {
       manager = managerForUser(req.user) || botManager;
@@ -1039,8 +1045,8 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
     } catch (error) { rejectPasskey(res, error); }
   });
 
-  router.get('/projects', requirePermission('graphs:read'), (_req, res) => {
-    res.json(botManager.getProjects());
+  router.get('/projects', requirePermission('graphs:read'), (req, res) => {
+    res.json((managerForUser(req.user) || botManager).getProjects());
   });
 
   router.get('/projects/templates', requirePermission('graphs:read'), (_req, res) => {
@@ -1065,6 +1071,55 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
       res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${bundle.project.name}.arcproject`)}`);
       res.json(bundle);
     } catch (error) { res.status(404).json({ error: error.message }); }
+  });
+
+  router.get('/projects/:projectId/location', requirePermission('graphs:read'), (req, res) => {
+    if (!serverConfig.desktopMode) return res.status(404).json({ error: 'Project folders are available in Local Workspace only.' });
+    const project = botManager.projectStore.projects.find((item) => item.id === req.params.projectId);
+    if (!project) return res.status(404).json({ error: 'That project no longer exists.' });
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.json({ directory: botManager.projectStore.directory(project.id) });
+  });
+
+  router.get('/projects/:projectId/properties', requirePermission('graphs:read'), async (req, res) => {
+    try {
+      if (!serverConfig.desktopMode) return res.status(404).json({ error: 'Project properties are available in Local Workspace only.' });
+      const project = botManager.projectStore.projects.find((item) => item.id === req.params.projectId);
+      if (!project) return res.status(404).json({ error: 'That project no longer exists.' });
+      const directory = botManager.projectStore.directory(project.id);
+      const readJson = (name, fallback) => {
+        try { return JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')); } catch { return fallback; }
+      };
+      const graphData = readJson('graphs.json', { graphs: [] });
+      const graphs = Array.isArray(graphData) ? graphData : Array.isArray(graphData.graphs) ? graphData.graphs : [];
+      const nodes = graphs.reduce((count, graph) => count + (Array.isArray(graph.nodes) ? graph.nodes.length : 0), 0);
+      const connections = graphs.reduce((count, graph) => count + (Array.isArray(graph.connections) ? graph.connections.length : 0), 0);
+      let totalBytes = 0;
+      let mediaBytesOnDisk = 0;
+      let lastActivity = Date.parse(project.createdAt) || 0;
+      const walk = (folder) => {
+        let entries = [];
+        try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { return; }
+        for (const entry of entries) {
+          const file = path.join(folder, entry.name);
+          try {
+            if (entry.isDirectory()) walk(file);
+            else if (entry.isFile()) {
+              const stat = fs.statSync(file);
+              totalBytes += stat.size;
+              if (file.includes(`${path.sep}media${path.sep}`)) mediaBytesOnDisk += stat.size;
+              lastActivity = Math.max(lastActivity, stat.mtimeMs);
+            }
+          } catch {}
+        }
+      };
+      walk(directory);
+      const media = await new ProjectMediaStore(directory).listAsync().catch(() => []);
+      const mediaBytes = media.reduce((sum, asset) => sum + (Number(asset.size) || 0), 0);
+      res.setHeader('Cache-Control', 'no-store, private');
+      const plugins = PluginStore.projectRequirements(graphs).map(({ id, name, version, kind, sourceType }) => ({ id, name, version, kind, sourceType }));
+      res.json({ project: { id: project.id, name: project.name, createdAt: project.createdAt, lastActivity: lastActivity ? new Date(lastActivity).toISOString() : null }, graphCount: graphs.length, nodeCount: nodes, connectionCount: connections, mediaCount: media.length, mediaBytes: Math.max(mediaBytes, mediaBytesOnDisk), totalBytes, bytesWithoutMedia: Math.max(0, totalBytes - mediaBytesOnDisk), plugins });
+    } catch (error) { res.status(500).json({ error: error.message || 'Could not read project properties.' }); }
   });
 
   router.post('/projects/:projectId/export/archive/download-ticket', requirePermission('graphs:read'), (req, res) => {
@@ -1320,7 +1375,7 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
     try {
       const project = botManager.projectStore.initializeFirstProject(req.body?.name, req.body?.templateId || 'blank', req.user.id);
       botManager.switchProject(project.id);
-      userStore.setActiveProject(req.user.id, project.id);
+      if (!req.arcWindowScoped) userStore.setActiveProject(req.user.id, project.id);
       const embeds = getEmbedStore().list();
       res.json({ success: true, project, ...botManager.getProjects(), graphs: botManager.getGraphs(), graphLibrary: botManager.getGraphLibrary(), botProfile: botManager.botProfile, embeds });
     } catch (error) { res.status(400).json({ error: error.message }); }
@@ -1343,7 +1398,7 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
       const selectedEmbedStore = new EmbedStore(path.join(selectedManager.projectDir, 'embeds.json'));
       const embeds = selectedEmbedStore.list();
       const payload = { success: true, project, ...selectedManager.getProjects(), graphs: selectedManager.getGraphs(), graphLibrary: selectedManager.getGraphLibrary(), projectVariables: selectedManager.getProjectVariables(), botProfile: selectedManager.botProfile, botStatus: selectedManager.status, botMetrics: selectedManager.gatewayMetrics, logs: selectedManager.getLogs().slice(-100), embeds };
-      userStore.setActiveProject(req.user.id, project.id);
+      if (!req.arcWindowScoped) userStore.setActiveProject(req.user.id, project.id);
       recordTeamActivity(req, 'project.opened', `Opened project “${project.name}”`, { projectId: project.id });
       res.json(payload);
     } catch (error) {
