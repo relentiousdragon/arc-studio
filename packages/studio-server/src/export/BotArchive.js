@@ -108,8 +108,7 @@ export function buildBotArchive(graphs = [], projectVariables = [], pluginAdapte
   const exports = normalizePluginExports(pluginAdapters, usedTypes);
   const dependencies = {
     chezcord: 'file:./chezcord',
-    dayjs: '^1.11.23',
-    "expr-eval": "^2.0.2" 
+    dayjs: '^1.11.23'
   };
   if (requiredRuntimeModules.has('websocket.js')) dependencies.ws = '^8.18.0';
   const environment = [];
