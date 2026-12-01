@@ -1090,8 +1090,7 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
       const readJson = (name, fallback) => {
         try { return JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')); } catch { return fallback; }
       };
-      const graphData = readJson('graphs.json', { graphs: [] });
-      const graphs = Array.isArray(graphData) ? graphData : Array.isArray(graphData.graphs) ? graphData.graphs : [];
+      const graphs = botManager.projectStore.getProjectGraphs(project.id).graphs;
       const nodes = graphs.reduce((count, graph) => count + (Array.isArray(graph.nodes) ? graph.nodes.length : 0), 0);
       const connections = graphs.reduce((count, graph) => count + (Array.isArray(graph.connections) ? graph.connections.length : 0), 0);
       let totalBytes = 0;
@@ -2125,12 +2124,7 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
       let projectVariables = botManager.getProjectVariables();
       if (!isActiveProject) {
         const projectDirectory = botManager.projectStore.directory(projectId);
-        const graphPath = path.join(projectDirectory, 'graphs.json');
-        if (fs.existsSync(graphPath)) {
-          const stored = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
-          const savedGraphs = Array.isArray(stored) ? stored : stored.graphs;
-          projectGraphs = Array.isArray(savedGraphs) ? savedGraphs : [];
-        } else projectGraphs = [];
+        projectGraphs = botManager.projectStore.getProjectGraphs(projectId).graphs;
         const variablesPath = path.join(projectDirectory, 'project-variables.json');
         if (fs.existsSync(variablesPath)) {
           const storedVariables = JSON.parse(fs.readFileSync(variablesPath, 'utf8'));
