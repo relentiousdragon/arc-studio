@@ -20,7 +20,7 @@ Create your Discord bot then export code to run it anywhere on the node.js runti
 ## Built with
 
 <p>
-  💻
+  <img alt="Laptop" height="32" src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/1f4bb.svg" />
   <img alt="JavaScript" height="32" src="https://cdn.simpleicons.org/javascript/F7DF1E" />
   <img alt="React" height="32" src="https://cdn.simpleicons.org/react/61DAFB" />
   <img alt="HTML5" height="32" src="https://cdn.simpleicons.org/html5/E34F26" />
@@ -31,7 +31,9 @@ Create your Discord bot then export code to run it anywhere on the node.js runti
   <img alt="WebSocket" height="32" src="docs/images/stack-websocket.svg" />
   <img alt="Rust" height="32" src="https://cdn.simpleicons.org/rust/DEA584" />
   <img alt="Tauri" height="32" src="https://cdn.simpleicons.org/tauri/24C8DB" />
-  🧀 🍝 ❤️
+  <img alt="Cheese" height="32" src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/1f9c0.svg" />
+  <img alt="Spaghetti" height="32" src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/1f35d.svg" />
+  <img alt="Heart" height="32" src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/2764.svg" />
 </p>
 
 ## What you can do
