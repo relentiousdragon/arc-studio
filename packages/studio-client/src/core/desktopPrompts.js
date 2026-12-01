@@ -44,6 +44,11 @@ export async function showDesktopPrompt(prompt) {
   try {
     await invoke('open_desktop_prompt', { requestId, payload: {
       ...prompt,
+      clientContext: {
+        ...(window.__ARC_STUDIO_CONFIG__ || {}),
+        desktop: true,
+        startupProjectId: window.__ARC_ACTIVE_PROJECT_ID__ || window.__ARC_STUDIO_CONFIG__?.startupProjectId || ''
+      },
       themeChoice: prompt.themeChoice || currentPromptThemeChoice(),
       theme: prompt.theme || currentPromptTheme(),
       releaseChannel: prompt.releaseChannel || window.__ARC_STUDIO_CONFIG__?.releaseChannel || 'stable'
