@@ -13,8 +13,11 @@ import { ask as showNativeAsk, message as showNativeMessage } from '@tauri-apps/
 import { mergeRemoteCollaborationActions } from './core/collaborationActions.js';
 import { createCollaborationGraphPatch } from './core/collaborationGraphPatch.js';
 import { mergeCollaborativeValue } from './core/collaborationMerge.js';
+import { DEFAULT_RENDERER_DEBUG_SETTINGS } from './core/canvasRendererDebugSettings.js';
+import { normalizeProjectName, suggestAvailableProjectName } from './core/projectNames.js';
 import { RenderErrorBoundary } from './components/ui/RenderErrorBoundary.jsx';
 const COLLABORATION_ACTION_BATCH_MS = 32;
+const MAX_EXTERNAL_WORKSPACE_LATENCY_MS = 7850;
 function getProjectExportPasswordIssue(password, confirmPassword) {
   const value = String(password || '');
   const confirmation = String(confirmPassword || '');
@@ -244,7 +247,7 @@ import { apiUrl, normalizeWorkspaceUrl, studioWebSocketUrl } from './core/api.js
 import { parseDesktopPasskeyCallback, peekDesktopPasskeyFlow, redeemDesktopPasskey, subscribeDesktopPasskeyCallbacks, subscribeDesktopPasskeyTickets } from './core/desktopPasskeys.js';
 import { probeInternetConnectivity } from './core/networkConnectivity.js';
 import { xhrJson } from './core/xhrJson.js';
-import { readAppStorage, removeAppStorage, writeAppStorage } from './core/storage.js';
+import { readAppStorage, removeAppStorage, writeAppStorage, readWindowStorage, writeWindowStorage } from './core/storage.js';
 import { getArcUiScale } from './core/uiScale.js';
 import { isProjectVariableUpdateForActiveProject } from './core/projectVariables.js';
 import studioPackage from '../package.json';
@@ -277,6 +280,9 @@ const DEFAULT_SETTINGS = {
   zoomCanvasWithScroll: false,
   canvasRightClickPan: false,
   canvasQuality: 'fast',
+  showFrequentlyUsedLibraryItems: true,
+  debugMode: false,
+  rendererDebug: DEFAULT_RENDERER_DEBUG_SETTINGS,
   wirePulse: true,
   wireStyle: 'bezier',
   progressiveSocketReveal: true,
@@ -345,6 +351,12 @@ const TAG_GROUP_COLORS = [
 
 function getShortcutDisplayTokens(shortcut) {
   return String(shortcut).replace(/([⌘⇧⌥])/g, ' $1 ').trim().split(/\s+/).filter(Boolean);
+}
+
+function getContextShortcutTokens(shortcut, platform) {
+  const value = String(shortcut || '');
+  if (platform === 'macos') return value.match(/⌘|⌃|⌥|⇧|Backspace|Delete|Enter|Return|Escape|Esc|Space|Arrow(?:Up|Down|Left|Right)|F\d{1,2}|./g) || [];
+  return value.split(/\s*\+\s*/).filter(Boolean);
 }
 
 function getShortcutHelpRows({ settings, desktopMode, localDesktopWorkspace, shortcutPlatform }) {
@@ -967,7 +979,7 @@ function removeLocalDesktopSessionToken() {
 function getInitialAuthToken(desktopMode) {
   if (desktopMode) {
     try {
-      if (localStorage.getItem('arc_workspace_mode') !== 'remote') {
+      if (readWindowStorage('arc_workspace_mode') !== 'remote') {
         return readLocalDesktopSessionToken() || safeStorageGet('arc_token');
       }
     } catch {}
@@ -1079,7 +1091,6 @@ function writeStudioRouteParams(params, route) {
     if (value !== undefined && value !== null && String(value) !== '') params.set(key, String(value));
   }
 }
-//
 export function App() {
   useEffect(() => {
     const expandNativeTextLimit = (element) => {
@@ -1131,7 +1142,7 @@ export function App() {
   const shortcutPlatform = window.__ARC_STUDIO_CONFIG__?.platform || (/Mac|iPhone|iPad/.test(navigator.platform) ? 'macos' : 'windows');
   const macOSDesktop = desktopMode && shortcutPlatform === 'macos';
   const [workspaceMode, setWorkspaceMode] = useState(() => {
-    try { return desktopMode && localStorage.getItem('arc_workspace_mode') === 'remote' ? 'remote' : 'local'; }
+    try { return desktopMode && readWindowStorage('arc_workspace_mode') === 'remote' ? 'remote' : 'local'; }
     catch { return 'local'; }
   });
   const workspaceModeRef = useRef(workspaceMode);
@@ -1152,11 +1163,11 @@ export function App() {
   }
   const localDesktopWorkspace = desktopMode && workspaceMode === 'local';
   const [remoteWorkspaceUrl, setRemoteWorkspaceUrl] = useState(() => {
-    try { return desktopMode ? localStorage.getItem('arc_remote_workspace_url') || '' : ''; }
+    try { return desktopMode ? readWindowStorage('arc_remote_workspace_url') || '' : ''; }
     catch { return ''; }
   });
   const [remoteWorkspaceName, setRemoteWorkspaceName] = useState(() => {
-    try { return desktopMode ? (localStorage.getItem('arc_remote_workspace_name') || '').slice(0, 35) : ''; }
+    try { return desktopMode ? (safeStorageGet('arc_remote_workspace_name') || '').slice(0, 35) : ''; }
     catch { return ''; }
   });
   const externalWorkspaceName = remoteWorkspaceName || 'Private Workspace';
@@ -1246,6 +1257,7 @@ export function App() {
   const [noteEditLockState, setNoteEditLockState] = useState({ roomKey: '', locks: {} });
   const [nodeMoveLockState, setNodeMoveLockState] = useState({ roomKey: '', locks: {} });
   const [collaborationSocketStatus, setCollaborationSocketStatus] = useState('connecting');
+  const [collaborationLatencyMs, setCollaborationLatencyMs] = useState(null);
   const [minimumRequiredClientVersion, setMinimumRequiredClientVersion] = useState('');
   const [collaborationConnectionFlaky, setCollaborationConnectionFlaky] = useState(false);
   const [hasEstablishedCollaboration, setHasEstablishedCollaboration] = useState(false);
@@ -1277,9 +1289,25 @@ export function App() {
   }, [desktopMode, desktopPasskeyBridgeState, isReady]);
   const [theme, setTheme] = useState(getInitialTheme);
   const [hasThemeChoice, setHasThemeChoice] = useState(hasSavedThemeChoice);
-  const [settings, setSettings] = useState(() => readStoredJson('arc_editor_settings', { ...DEFAULT_SETTINGS, uiSounds: desktopMode }));
+  const [settings, setSettings] = useState(() => {
+    const stored = readStoredJson('arc_editor_settings', { ...DEFAULT_SETTINGS, uiSounds: desktopMode });
+    const { canvasRenderer: _removedRenderer, ...cleanSettings } = stored;
+    const storedRendererDebug = stored.rendererDebug && typeof stored.rendererDebug === 'object' && !Array.isArray(stored.rendererDebug) ? stored.rendererDebug : {};
+    const { showSocketHitAreas: _legacySocketHitAreas, ...cleanRendererDebug } = storedRendererDebug;
+    return { ...cleanSettings, rendererDebug: { ...DEFAULT_SETTINGS.rendererDebug, ...cleanRendererDebug } };
+  });
+  useEffect(() => {
+    const stored = readStoredJson('arc_editor_settings', null);
+    const storedRendererDebug = stored?.rendererDebug && typeof stored.rendererDebug === 'object' && !Array.isArray(stored.rendererDebug) ? stored.rendererDebug : {};
+    if (stored && (Object.hasOwn(stored, 'canvasRenderer') || Object.hasOwn(storedRendererDebug, 'showSocketHitAreas'))) {
+      safeStorageSet('arc_editor_settings', JSON.stringify(settings));
+    }
+  }, []);
   const uiScale = ['80', '90', '100', '110', '120', '130', '140'].includes(String(settings.uiScale)) ? String(settings.uiScale) : '100';
   const fontScale = ['80', '90', '100', '110', '120', '130', '140'].includes(String(settings.fontScale)) ? String(settings.fontScale) : '100';
+  const reduceMotion = settings.debugMode === true && typeof settings.rendererDebug?.reduceMotion === 'boolean'
+    ? settings.rendererDebug.reduceMotion
+    : settings.reduceMotion === true;
   useEffect(() => {
     document.documentElement.style.setProperty('--arc-font-scale', String(Number(fontScale) / 100));
   }, [fontScale]);
@@ -1309,10 +1337,16 @@ export function App() {
     ? projects.filter((project) => String(project.name || '').toLowerCase().includes(projectQuery))
     : projects;
   const [needsProjectOnboarding, setNeedsProjectOnboarding] = useState(false);
-  const [activeProjectId, setActiveProjectId] = useState('');
+  const [activeProjectId, setActiveProjectId] = useState(() => desktopMode
+    ? safeStorageGet('arc_active_project_id', window.__ARC_STUDIO_CONFIG__?.startupProjectId || '')
+    : '');
   const [ignoredGraphWarnings, setIgnoredGraphWarnings] = useState(readIgnoredGraphWarnings);
   const activeProjectIdRef = useRef(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
+  if (desktopMode) window.__ARC_ACTIVE_PROJECT_ID__ = activeProjectId || window.__ARC_STUDIO_CONFIG__?.startupProjectId || '';
+  useEffect(() => {
+    if (desktopMode && activeProjectId) safeStorageSet('arc_active_project_id', activeProjectId);
+  }, [activeProjectId, desktopMode, remoteWorkspaceUrl, workspaceMode]);
   const remoteProjectNotificationPresenceRef = useRef({ projectId: '', userIds: null });
   const startupProjectHandledRef = useRef(false);
   const projectVariablesSaveRef = useRef({ timer: null, revision: 0, projectId: '', pending: false });
@@ -1324,8 +1358,6 @@ export function App() {
   const [projectVariables, setProjectVariables] = useState([]);
   const [disabledBuiltInVariables, setDisabledBuiltInVariables] = useState([]);
   const [newProjectName, setNewProjectName] = useState('');
-  const [projectNameInvalid, setProjectNameInvalid] = useState(false);
-  const [projectNameShakeKey, setProjectNameShakeKey] = useState(0);
   const [projectError, setProjectError] = useState('');
   const [projectBusy, setProjectBusy] = useState(false);
   const projectWorkspaceConnected = localDesktopWorkspace || collaborationSocketStatus === 'connected';
@@ -2621,7 +2653,7 @@ export function App() {
     return new Promise((resolve) => {
       const timer = window.setTimeout(() => {
         pendingNodeMoveLockRequestsRef.current.delete(requestId);
-        resolve(false);
+        resolve({ granted: false, message: 'The node reservation request timed out.' });
       }, 4000);
       pendingNodeMoveLockRequestsRef.current.set(requestId, { resolve, timer, projectId, graphId });
       try {
@@ -2636,7 +2668,7 @@ export function App() {
       } catch {
         window.clearTimeout(timer);
         pendingNodeMoveLockRequestsRef.current.delete(requestId);
-        resolve(false);
+        resolve({ granted: false, message: 'Could not send the node reservation request.' });
       }
     });
   }, [activeProjectId, activeTabId]);
@@ -2770,9 +2802,64 @@ export function App() {
     ...projectVariables.map((variable) => ({ ...variable, scope: 'project' }))
   ], [graphVariables, projectVariables]);
   const eventTemplatePaths = useMemo(() => getEventTemplatePaths(activeGraph), [activeGraph]);
-  const workspaceLabel = desktopMode && workspaceMode === 'local' ? 'Local Workspace' : 'Private Workspace';
+  const workspaceLabel = desktopMode
+    ? workspaceMode === 'local' ? 'Local Workspace' : externalWorkspaceName
+    : remoteWorkspaceName || 'Private Workspace';
   const graphLookup = useMemo(() => new Map([...savedGraphs, ...tabs].map((graph) => [graph.id, graph])), [savedGraphs, tabs]);
   const activeProjectName = projects.find((project) => project.id === activeProjectId)?.name || '';
+  useEffect(() => {
+    if (!desktopMode || !isReady || workspaceSwitchOpen || needsSetup || needsProjectOnboarding || !authToken || !currentUser) return undefined;
+    const invoke = window.__TAURI_INTERNALS__?.invoke;
+    if (typeof invoke !== 'function') return undefined;
+    const parts = ['ARC Studio', workspaceLabel, activeProjectName]
+      .map((part) => String(part || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64))
+      .filter(Boolean);
+    let cancelled = false;
+    const updateTitle = async () => {
+      let projectPath = null;
+      const projectId = localDesktopWorkspace && macOSDesktop ? activeProjectId : null;
+      if (projectId) {
+        try {
+          const response = await fetch(apiUrl(`/api/projects/${encodeURIComponent(projectId)}/location`), { headers: { 'x-arc-token': authToken } });
+          const data = await response.json();
+          if (response.ok) projectPath = data.directory || null;
+        } catch {}
+      }
+      if (cancelled) return;
+      invoke('set_editor_window_title', { title: parts.join(' · '), projectId, projectPath }).catch((error) => console.warn('[ARC Studio] Could not update the native window title.', error));
+    };
+    void updateTitle();
+    return () => { cancelled = true; };
+  }, [activeProjectId, activeProjectName, authToken, currentUser, desktopMode, isReady, localDesktopWorkspace, macOSDesktop, needsProjectOnboarding, needsSetup, workspaceLabel, workspaceSwitchOpen]);
+
+  useEffect(() => {
+    if (!desktopMode || !macOSDesktop) return undefined;
+    const root = document.documentElement;
+    let reveal = root.dataset.arcMacosTitlebarRevealed === 'true';
+    const setRevealed = (next) => {
+      if (reveal === next) return;
+      reveal = next;
+      root.dataset.arcMacosTitlebarRevealed = next ? 'true' : 'false';
+    };
+    const handlePointerMove = (event) => {
+      if (root.dataset.arcMacosFullscreen !== 'true') {
+        setRevealed(false);
+        return;
+      }
+      if (event.clientY <= 8) setRevealed(true);
+      else if (event.clientY > 81.3) setRevealed(false);
+    };
+    const handleFullscreenChange = () => {
+      if (root.dataset.arcMacosFullscreen !== 'true') setRevealed(false);
+    };
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('resize', handleFullscreenChange, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('resize', handleFullscreenChange);
+      root.dataset.arcMacosTitlebarRevealed = 'false';
+    };
+  }, [desktopMode, macOSDesktop]);
   const functionGraphs = useMemo(() => [...graphLookup.values()].filter((graph) => graph.graphType === 'function'), [graphLookup]);
   const callableGraphs = useMemo(() => [...graphLookup.values()], [graphLookup]);
   const setGraphWarningIgnored = useCallback((item, ignored) => {
@@ -3361,7 +3448,7 @@ export function App() {
           const name = system.workspaceName.trim().slice(0, 35);
           setRemoteWorkspaceName(name);
           if (desktopMode && workspaceMode === 'remote') {
-            try { localStorage.setItem('arc_remote_workspace_name', name); } catch {}
+            safeStorageSet('arc_remote_workspace_name', name);
           }
         }
         const localOwnerMissing = desktopMode && workspaceMode === 'local' && system.hasLocalAccount === false;
@@ -3785,6 +3872,7 @@ export function App() {
 
   useEffect(() => {
     setHasEstablishedCollaboration(false);
+    setCollaborationLatencyMs(null);
     if (!authToken) {
       setCollaborationSocketStatus('disconnected');
       setCollaborators([]);
@@ -3908,6 +3996,7 @@ export function App() {
       }
       collaborationClientIdRef.current = globalThis.crypto?.randomUUID?.() || `arc-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       setCollaborationSocketStatus(reconnectAttempts ? 'reconnecting' : 'connecting');
+      setCollaborationLatencyMs(null);
       setCollaborationConnectionFlaky(false);
       collaborationMotionSendIntervalRef.current = COLLABORATION_ACTION_BATCH_MS;
       try {
@@ -3931,6 +4020,7 @@ export function App() {
         if (Number.isFinite(rtt)) {
           rttSamples.push(rtt);
           if (rttSamples.length > 5) rttSamples.shift();
+          setCollaborationLatencyMs(Math.min(MAX_EXTERNAL_WORKSPACE_LATENCY_MS, Math.max(0, Math.round(rtt))));
         }
         const averageRtt = rttSamples.length ? rttSamples.reduce((total, value) => total + value, 0) / rttSamples.length : 0;
         const jitter = Number.isFinite(rtt) && Number.isFinite(previousRtt) ? Math.abs(rtt - previousRtt) : 0;
@@ -3955,6 +4045,8 @@ export function App() {
           collaborationPresenceRef.current = { projectId: '', graphId: '' };
           currentSocket.send(JSON.stringify({
             type: 'AUTH', protocolVersion: CLIENT_PROTOCOL_VERSION, token: authToken, clientVersion: studioPackage.version,
+            windowId: window.__ARC_STUDIO_CONFIG__?.windowId || '',
+            projectId: activeProjectIdRef.current || window.__ARC_STUDIO_CONFIG__?.startupProjectId || '',
             nodeSchemaVersion: NODE_SCHEMA_VERSION,
             nodeRegistryProtocolVersion: NODE_REGISTRY_PROTOCOL_VERSION,
             nodeRegistryFeatures: SUPPORTED_NODE_REGISTRY_FEATURES,
@@ -4296,7 +4388,7 @@ export function App() {
             const granted = payload.granted === true
               && payload.projectId === pending.projectId
               && payload.graphId === pending.graphId;
-            pending.resolve(granted);
+            pending.resolve({ granted, message: typeof payload.message === 'string' ? payload.message : '' });
           } else if (msg.type === 'GRAPH_NODE_MOVE_REJECTED') {
             const payload = msg.payload || {};
             if (payload.projectId === activeProjectIdRef.current && payload.graphId === activeTabIdRef.current) {
@@ -4602,7 +4694,15 @@ export function App() {
             setProjectCollaboration({ ...payload, graphIds, users: Array.isArray(payload.users) ? payload.users : [] });
             if (payload.projectLastSeen && typeof payload.projectLastSeen === 'object') setProjectLastSeen(payload.projectLastSeen);
             if (!payload.tabsInitialized) return;
-            if (!localDesktopWorkspace && projectTabStartupPendingRef.current) {
+            if (localDesktopWorkspace) {
+              projectTabSyncRef.current = {
+                projectId: payload.projectId,
+                socketRevision: socketReadyRevisionRef.current,
+                graphIds: tabsRef.current.map((tab) => tab.id)
+              };
+              return;
+            }
+            if (projectTabStartupPendingRef.current) {
               projectTabStartupBaselineRef.current = new Set(graphIds);
               projectTabStartupPendingRef.current = false;
               projectTabSyncRef.current = {
@@ -4613,18 +4713,12 @@ export function App() {
               return;
             }
             const knownGraphs = new Map([...remoteProjectTabGraphsRef.current.values(), ...savedGraphsRef.current, ...tabsRef.current].map((graph) => [graph.id, graph]));
-            const unsavedLocalTabsToPreserve = localDesktopWorkspace ? tabsRef.current.filter((tab) => (tab.isDirty || !savedGraphsRef.current.some((graph) => graph.id === tab.id)) && !graphIds.includes(tab.id)
-              && !deletedGraphsRef.current.has(`${payload.projectId}:${tab.id}`)) : [];
-            let effectiveGraphIds = graphIds;
-            if (!localDesktopWorkspace) {
-              const previousSharedIds = projectTabStartupBaselineRef.current;
-              const newlySharedIds = graphIds.filter((id) => !previousSharedIds.has(id));
-              const closedSharedIds = new Set([...previousSharedIds].filter((id) => !graphIds.includes(id)));
-              const stillOpenLocalIds = tabsRef.current.filter((tab) => !closedSharedIds.has(tab.id)).map((tab) => tab.id);
-              effectiveGraphIds = [...new Set([...stillOpenLocalIds, ...newlySharedIds])];
-              projectTabStartupBaselineRef.current = new Set(graphIds);
-            }
-            effectiveGraphIds = [...effectiveGraphIds, ...unsavedLocalTabsToPreserve.map((tab) => tab.id)];
+            const previousSharedIds = projectTabStartupBaselineRef.current;
+            const newlySharedIds = graphIds.filter((id) => !previousSharedIds.has(id));
+            const closedSharedIds = new Set([...previousSharedIds].filter((id) => !graphIds.includes(id)));
+            const stillOpenLocalIds = tabsRef.current.filter((tab) => !closedSharedIds.has(tab.id)).map((tab) => tab.id);
+            const effectiveGraphIds = [...new Set([...stillOpenLocalIds, ...newlySharedIds])];
+            projectTabStartupBaselineRef.current = new Set(graphIds);
             projectTabSyncRef.current = { projectId: payload.projectId, socketRevision: socketReadyRevisionRef.current, graphIds: effectiveGraphIds };
             const nextTabs = effectiveGraphIds.map((id) => knownGraphs.get(id)).filter(Boolean);
             const retainedGraphIds = new Set(effectiveGraphIds);
@@ -4908,7 +5002,10 @@ export function App() {
         setFollowCollaboratorRequest(null);
         if (active) setCollaborationSocketStatus('reconnecting');
         if (socket === currentSocket) socket = null;
-        if (wsRef.current === currentSocket) wsRef.current = null;
+        if (wsRef.current === currentSocket) {
+          wsRef.current = null;
+          setCollaborationLatencyMs(null);
+        }
         scheduleReconnect();
       };
       currentSocket.onerror = () => currentSocket.close();
@@ -5099,8 +5196,10 @@ export function App() {
 
     const graph = savedGraphs.find((item) => item.id === lastGraphId)
       || remoteProjectTabGraphsRef.current.get(`${activeProjectId}:${lastGraphId}`);
-    if (!graph || tabsRef.current.length >= MAX_OPEN_GRAPH_TABS) return;
-    setTabs([graph]);
+    const currentTabs = tabsRef.current;
+    const alreadyOpen = currentTabs.some((tab) => tab.id === graph?.id);
+    if (!graph || (!alreadyOpen && currentTabs.length >= MAX_OPEN_GRAPH_TABS)) return;
+    if (!alreadyOpen) setTabs((current) => current.some((tab) => tab.id === graph.id) ? current : [...current, graph]);
     setActiveTabId(graph.id);
   }, [activeProjectId, currentUser?.id, localDesktopWorkspace, projectCollaboration, savedGraphs, socketReadyRevision]);
 
@@ -5901,6 +6000,9 @@ export function App() {
 
   const rememberUserGraph = useCallback((graphId, projectId = activeProjectId) => {
     if (!localDesktopWorkspace && currentUser?.id && projectId && typeof graphId === 'string' && graphId) {
+      if (projectTabSafeRestorePendingRef.current && projectTabSafeRestoreProjectRef.current === projectId) {
+        projectTabSafeRestorePendingRef.current = false;
+      }
       safeStorageSet(`arc_project_${projectId}_arc_user_${currentUser.id}_last_graph_id`, graphId);
     }
   }, [activeProjectId, currentUser?.id, localDesktopWorkspace]);
@@ -6109,20 +6211,26 @@ export function App() {
   }, [closeGraphDialog, closeTabImmediately]);
 
   const handleOpenGraph = useCallback((graph) => {
-    const existing = tabs.some((tab) => tab.id === graph.id);
-    if (!existing && tabs.length >= MAX_OPEN_GRAPH_TABS) {
+    const openTabs = tabsRef.current;
+    const existing = openTabs.some((tab) => tab.id === graph.id);
+    if (!existing && openTabs.length >= MAX_OPEN_GRAPH_TABS) {
       arcEvents.emit('toast:notify', { title: 'Graph tab limit reached', message: 'Close a tab to open another graph. Saved graphs remain available in the Library.', type: 'warning' });
       return;
     }
     if (isLowEndDevice || !warmTabIds.includes(graph.id)) markGraphLoading(graph.id);
-    if (!existing) setTabs((previous) => [...previous, { ...graph, isDirty: false }]);
+    if (!existing) {
+      const openedGraph = { ...graph, isDirty: false };
+      tabsRef.current = [...openTabs, openedGraph];
+      setTabs((current) => current.some((tab) => tab.id === graph.id) ? current : [...current, openedGraph]);
+    }
     setActiveNodes(graph.nodes || []);
     setActiveConnections(graph.connections || []);
     activeNodesGraphIdRef.current = graph.id;
+    activeTabIdRef.current = graph.id;
     setActiveTabId(graph.id);
     rememberUserGraph(graph.id);
     setIsLibraryOpen(false);
-  }, [isLowEndDevice, markGraphLoading, rememberUserGraph, tabs, warmTabIds]);
+  }, [isLowEndDevice, markGraphLoading, rememberUserGraph, warmTabIds]);
 
   const traceGraphNode = useCallback((graphId, nodeId) => {
     const graph = graphLookup.get(graphId);
@@ -7684,48 +7792,56 @@ export function App() {
   };
   authCompleteRef.current = handleAuthComplete;
 
-  const handleCreateProject = async (event) => {
-    event?.preventDefault?.();
-    const name = newProjectName.trim();
-    if (projectActionsDisabled) return;
-    if (!name) {
-      setProjectNameInvalid(true);
-      setProjectNameShakeKey((key) => key + 1);
-      setProjectError('');
-      window.requestAnimationFrame(() => document.getElementById('new-project-name')?.focus());
+  const handleCreateProjectFromTemplate = async ({ name = newProjectName, templateId = newProjectTemplate, nameManuallyEdited = projectNameManuallyEdited, throwOnError = false } = {}) => {
+    if (projectActionsDisabled) {
+      const error = new Error('The workspace is not ready to create a project.');
+      setProjectError(error.message);
+      if (throwOnError) throw error;
       return;
     }
-    setProjectNameInvalid(false);
+    const starter = projectStarters.find((item) => item.id === templateId);
+    const proposedName = !nameManuallyEdited && templateId !== 'blank'
+      ? suggestAvailableProjectName(starter?.name || name, projects.map((project) => project.name))
+      : String(name || '').trim();
+    if (!proposedName) {
+      const error = new Error('Enter a project name before creating the project.');
+      setProjectError(error.message);
+      if (throwOnError) throw error;
+      return;
+    }
+    const normalizedName = normalizeProjectName(proposedName);
+    if (projects.some((project) => normalizeProjectName(project.name) === normalizedName)) {
+      const error = new Error('A project with this name already exists. Choose a different name.');
+      setProjectError(error.message);
+      if (throwOnError) throw error;
+      return;
+    }
     setProjectBusy(true);
     setProjectError('');
     try {
-      const response = await fetch(apiUrl('/api/projects'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-arc-token': authToken },
-        body: JSON.stringify({ name })
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not create project.');
-      setProjects(data.projects || []);
-      setMaxProjects(localDesktopWorkspace ? null : data.maxProjects === undefined ? maxProjects : data.maxProjects);
-      setNewProjectName('');
-    } catch (error) { setProjectError(error.message); }
-    finally { setProjectBusy(false); }
-  };
-
-  const handleCreateProjectFromTemplate = async ({ name = newProjectName, templateId = newProjectTemplate, throwOnError = false } = {}) => {
-    if (projectActionsDisabled || !String(name || '').trim()) throw new Error('Enter a project name before creating the project.');
-    setProjectBusy(true);
-    setProjectError('');
-    try {
-      const response = await fetch(apiUrl('/api/projects'), { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-arc-token': authToken }, body: JSON.stringify({ name: String(name).trim(), templateId }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not create the project.');
+      let createName = proposedName;
+      let data;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const response = await fetch(apiUrl('/api/projects'), { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-arc-token': authToken }, body: JSON.stringify({ name: createName, templateId }) });
+        data = await response.json();
+        if (response.ok) break;
+        const message = data.error || 'Could not create the project.';
+        const canSuggestNextName = !nameManuallyEdited && templateId !== 'blank' && /already exists/i.test(message) && attempt < 2;
+        if (!canSuggestNextName) throw new Error(message);
+        const latestResponse = await fetch(apiUrl('/api/projects'), { headers: { 'x-arc-token': authToken } });
+        const latestData = await latestResponse.json();
+        if (!latestResponse.ok || !Array.isArray(latestData.projects)) throw new Error(message);
+        setProjects(latestData.projects);
+        createName = suggestAvailableProjectName(starter?.name || createName, latestData.projects.map((project) => project.name));
+        setNewProjectName(createName);
+      }
+      if (!data?.project?.id) throw new Error('Could not create the project.');
       setProjects(data.projects || []);
       setMaxProjects(localDesktopWorkspace ? null : data.maxProjects === undefined ? maxProjects : data.maxProjects);
       const project = data.project;
       setProjectTemplateDialog(false);
       setNewProjectName('');
+      setProjectNameManuallyEdited(false);
       if (project?.id) await handleActivateProject(project.id, true);
     } catch (error) {
       setProjectError(error.message);
@@ -7735,20 +7851,20 @@ export function App() {
   };
 
   const openCreateProjectFromTemplate = async () => {
-    setNewProjectTemplate('ticket');
-    setNewProjectName('Ticket Bot');
+    setNewProjectTemplate('blank');
+    setNewProjectName('');
     setProjectNameManuallyEdited(false);
     setProjectError('');
-    setProjectNameInvalid(false);
     if (!desktopMode) { setProjectTemplateDialog(true); return; }
     try {
       await showDesktopPrompt({
         kind: 'create-project',
         title: 'Create from template',
-        subtitle: 'Pick a starter project and give it a name.',
+        subtitle: 'Choose a starter and name your project.',
         blocking: true,
-        defaultName: 'Ticket Bot',
-        defaultTemplateId: 'ticket',
+        defaultName: '',
+        defaultTemplateId: 'blank',
+        existingProjectNames: projects.map((project) => project.name),
         starters: projectStarters.map(({ id, name, description }) => ({ id, name, description }))
       });
     } catch (error) {
@@ -8571,8 +8687,8 @@ export function App() {
     const x = (clientX - (bounds?.left || 0)) / scale;
     const y = (clientY - (bounds?.top || 0)) / scale;
     const menuWidth = 190;
-    const menuHeight = project ? ((desktopMode && localDesktopWorkspace ? 4 : 3) + (canManageProjects ? 1 : 0)) * 40 - 4 : 44;
-    setProjectMenu({ project, kind: project ? 'project' : 'create', x: Math.max(8, Math.min(x, rootWidth - menuWidth - 8)), y: Math.max(8, Math.min(y, rootHeight - menuHeight - 8)) });
+    const menuHeight = ((desktopMode && localDesktopWorkspace ? 7 : 3) + (canManageProjects ? 1 : 0)) * 40 - 4;
+    setProjectMenu({ project, x: Math.max(8, Math.min(x, rootWidth - menuWidth - 8)), y: Math.max(8, Math.min(y, rootHeight - menuHeight - 8)) });
   };
 
   const handleRenameProject = async (event, projectOverride = null, nameOverride = null) => {
@@ -8728,8 +8844,8 @@ export function App() {
   const activateWorkspace = async (mode, url = '') => {
     if (desktopMode) await closeDesktopPrompts().catch(() => {});
     try {
-      localStorage.setItem('arc_workspace_mode', mode);
-      if (mode === 'remote') localStorage.setItem('arc_remote_workspace_url', url);
+      writeWindowStorage('arc_workspace_mode', mode);
+      if (mode === 'remote') writeWindowStorage('arc_remote_workspace_url', url);
     } catch {}
     deletedGraphsRef.current.clear();
     reconnectGraphBaseRef.current.clear();
@@ -8835,9 +8951,9 @@ export function App() {
         else if (versionOrder > 0) compatibilityNotice = `Connected to newer workspace version ${serverVersion}. Some editor-specific controls may not be available.`;
       }
       const name = (typeof status.workspaceName === 'string' && status.workspaceName.trim() ? status.workspaceName.trim() : new URL(url).host).slice(0, 35);
-      setRemoteWorkspaceName(name);
-      try { localStorage.setItem('arc_remote_workspace_name', name); } catch {}
       await activateWorkspace('remote', url);
+      setRemoteWorkspaceName(name);
+      safeStorageSet('arc_remote_workspace_name', name);
       setTransientCanvasMotionSupported(status.collaborationFeatures?.transientCanvasMotion === true);
       setWorkspaceSupportsPasskeys(status.securityFeatures?.passkeys === true);
       setSupportedWorkspaceNodeTypes(supportedNodeTypes);
@@ -8968,14 +9084,14 @@ export function App() {
     const session = workspaceReturnRef.current;
     if (!session?.token) return;
     try {
-      localStorage.setItem('arc_workspace_mode', session.mode);
-      if (session.mode === 'remote') localStorage.setItem('arc_remote_workspace_url', session.url);
+      writeWindowStorage('arc_workspace_mode', session.mode);
+      if (session.mode === 'remote') writeWindowStorage('arc_remote_workspace_url', session.url);
     } catch {}
     setWorkspaceMode(session.mode);
     if (session.mode === 'remote') {
       setRemoteWorkspaceUrl(session.url);
       setRemoteWorkspaceName(session.name || '');
-      try { localStorage.setItem('arc_remote_workspace_name', session.name || ''); } catch {}
+      safeStorageSet('arc_remote_workspace_name', session.name || '');
     }
     setWorkspaceError('');
     setIsReady(false);
@@ -9024,11 +9140,12 @@ export function App() {
     } catch { /* Rust */ }
     await invoke('reset_local_data', { username: currentUser?.username || '', password, serverPort });
     try {
+      const windowPrefix = `::window:${encodeURIComponent(String(window.__ARC_STUDIO_CONFIG__?.windowId || 'main'))}`;
       for (const key of Object.keys(localStorage)) {
-        if (key.startsWith('arc_remote_') || key.startsWith('arc_trusted_') || key.includes('::workspace:')) continue;
+        if (!key.includes(windowPrefix) || key.startsWith('arc_remote_') || key.startsWith('arc_trusted_') || key.includes('::workspace:')) continue;
         localStorage.removeItem(key);
       }
-      localStorage.setItem('arc_workspace_mode', 'local');
+      writeWindowStorage('arc_workspace_mode', 'local');
       sessionStorage.clear();
     } catch {}
   };
@@ -9261,9 +9378,12 @@ export function App() {
   };
 
   const handleUpdateSettings = (next) => {
-    const { updateChannel: _legacyUpdateChannel, ...persistedSettings } = next;
-    setSettings(persistedSettings);
-    safeStorageSet('arc_editor_settings', JSON.stringify(persistedSettings));
+    const { updateChannel: _legacyUpdateChannel, canvasRenderer: _removedRenderer, ...persistedSettings } = next;
+    const rendererDebugSource = persistedSettings.rendererDebug && typeof persistedSettings.rendererDebug === 'object' && !Array.isArray(persistedSettings.rendererDebug) ? persistedSettings.rendererDebug : {};
+    const { showSocketHitAreas: _legacySocketHitAreas, ...rendererDebug } = rendererDebugSource;
+    const cleanSettings = { ...persistedSettings, rendererDebug };
+    setSettings(cleanSettings);
+    safeStorageSet('arc_editor_settings', JSON.stringify(cleanSettings));
   };
 
   const handleOpenStudioUpdate = useCallback((url) => {
@@ -9409,7 +9529,7 @@ export function App() {
           case 'settings-open-studio-update': result = actions.handleOpenStudioUpdate(value.url); break;
           case 'settings-check-for-updates': result = await actions.handleManualDesktopUpdateCheck(); break;
           case 'settings-idle-disconnect': result = await actions.handleSetIdleDisconnectMinutes(value.minutes); break;
-          case 'projects-create-from-template': result = await actions.handleCreateProjectFromTemplate({ name: value.name, templateId: value.templateId, throwOnError: true }); break;
+          case 'projects-create-from-template': result = await actions.handleCreateProjectFromTemplate({ name: value.name, templateId: value.templateId, nameManuallyEdited: value.nameEdited === true, throwOnError: true }); break;
           case 'app-settings-profile': actions.setBotProfile(value.profile || null); break;
           case 'app-settings-view-commands': actions.openCommandBrowser(); break;
           case 'team-current-user-updated':
@@ -9598,7 +9718,7 @@ export function App() {
   };
 
   if (desktopPasskeyBridgeState) {
-    return <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-release-channel={currentUpdateChannel} data-ui-scale={uiScale} data-font-scale={fontScale} data-reduce-motion={settings.reduceMotion ? 'true' : undefined} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
+    return <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-release-channel={currentUpdateChannel} data-ui-scale={uiScale} data-font-scale={fontScale} data-reduce-motion={reduceMotion ? 'true' : undefined} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
       <Suspense fallback={<main className="boot-screen"><div className="boot-mark"><img src="/arc.png" alt="ARC" /></div></main>}>
         <DesktopPasskeyBridge />
       </Suspense>
@@ -9611,7 +9731,7 @@ export function App() {
 
   if (workspaceSwitchOpen || needsSetup || needsProjectOnboarding || !authToken || !currentUser) {
     return (
-      <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-release-channel={currentUpdateChannel} data-ui-scale={uiScale} data-font-scale={fontScale} data-compact-context={settings.compactContextMenus ? 'true' : undefined} data-reduce-motion={settings.reduceMotion ? 'true' : undefined} onContextMenu={(event) => { if (desktopMode) event.preventDefault(); }} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
+      <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-release-channel={currentUpdateChannel} data-ui-scale={uiScale} data-font-scale={fontScale} data-compact-context={settings.compactContextMenus ? 'true' : undefined} data-reduce-motion={reduceMotion ? 'true' : undefined} onContextMenu={(event) => { if (desktopMode) event.preventDefault(); }} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
         <Suspense fallback={<LazyFeatureLoading label="Loading ARC Studio…" kind="page" isDesktop={desktopMode} />}><SplashScreen
           studioVersion={studioVersion}
           releaseChannel={currentUpdateChannel}
@@ -9655,7 +9775,7 @@ export function App() {
   }
 
   return (
-    <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-release-channel={currentUpdateChannel} data-ui-scale={uiScale} data-font-scale={fontScale} data-compact-context={settings.compactContextMenus ? 'true' : undefined} data-reduce-motion={settings.reduceMotion ? 'true' : undefined} onContextMenu={(event) => { if (desktopMode) event.preventDefault(); }} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
+    <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-release-channel={currentUpdateChannel} data-ui-scale={uiScale} data-font-scale={fontScale} data-compact-context={settings.compactContextMenus ? 'true' : undefined} data-reduce-motion={reduceMotion ? 'true' : undefined} onContextMenu={(event) => { if (desktopMode) event.preventDefault(); }} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
       {showLandscapePrompt && <div className="mobile-landscape-prompt" role="status">
         <span>ARC Studio works best in landscape. Rotate your phone for more canvas space.</span>
         <button type="button" onClick={async () => {
@@ -9697,6 +9817,7 @@ export function App() {
             }
           }
           setFollowCollaboratorRequest(null);
+          activeTabIdRef.current = graphId;
           setActiveTabId(graphId);
           rememberUserGraph(graphId);
         }}
@@ -9708,7 +9829,9 @@ export function App() {
         graphTemplates={graphTemplates}
         desktopMode={desktopMode}
         shortcutPlatform={shortcutPlatform}
+        shortcuts={settings.shortcuts}
         workspaceLabel={workspaceLabel}
+        activeProjectName={activeProjectName}
         uploadProgress={graphUploadProgress}
         onUseTemplate={(template) => handleAddTab(template)}
         onCloseTab={handleCloseTab}
@@ -9934,7 +10057,7 @@ export function App() {
           </Suspense>
 
           <div className="canvas-viewport-host" style={anyStudioOpenForActiveGraph ? { display: 'none' } : { width: '100%', height: '100%', position: 'absolute', inset: 0 }}>
-          <div className="canvas-connection-guard" inert={remoteWorkspaceBlocked || anyStudioOpenForActiveGraph ? true : undefined}>
+          <div className="canvas-connection-guard" inert={remoteWorkspaceBlocked || anyStudioOpenForActiveGraph ? '' : undefined}>
             {warmTabIds.map((tabId) => {
               const isTabActive = tabId === activeTabId;
               const tabGraph = tabs.find((t) => t.id === tabId);
@@ -10050,13 +10173,14 @@ export function App() {
             )}
           </div>
           <div className={`canvas-context-label ${!activeGraph ? 'is-no-graph' : graphValidation.errors.length ? 'has-validation-errors' : graphValidation.warnings.length ? 'has-validation-warnings' : 'is-validation-ready'}`}>
-            {activeGraph ? <>
+            {externalCollaborativeWorkspace && collaborationSocketStatus === 'connected' && Number.isFinite(collaborationLatencyMs) && <span className={`collaboration-connection is-latency latency-${collaborationLatencyMs < 100 ? 'good' : collaborationLatencyMs < 250 ? 'moderate' : collaborationLatencyMs < 500 ? 'high' : 'poor'}`} role="status" aria-label={`Workspace round trip ${collaborationLatencyMs} ms`} title="Round trip to workspace">{collaborationLatencyMs} ms</span>}
+            <span className="canvas-context-summary">{activeGraph ? <>
               {activeNodes.length} nodes <span className="context-separator">·</span> {activeConnections.length} connections
               {activeGraph.enabled === false && <><span className="context-separator">·</span><span className="canvas-disabled-status" role="status">Disabled</span></>}
               <span className="context-separator">·</span> {graphValidation.errors.length || graphValidation.warnings.length
                 ? <button type="button" className="canvas-context-validation" onClick={handleValidateGraph} aria-label={`Open graph review with ${graphValidation.errors.length ? `${graphValidation.errors.length} issues` : `${graphValidation.warnings.length} warnings`}`}>{graphValidation.errors.length ? `${graphValidation.errors.length} issues` : 'Review'}</button>
                 : 'Ready'}</>
-              : 'Open a graph to run checks.'}
+              : 'Open a graph to run checks.'}</span>
             {(!desktopMode || !localDesktopWorkspace) && collaborationSocketStatus !== 'connected' && <span className={`collaboration-connection is-reconnecting ${collaborationSocketStatus === 'blocked' ? 'is-blocked' : ''}`} role="status" aria-live="polite">{collaborationSocketStatus === 'incompatible' ? `Update ARC Studio to ${minimumRequiredClientVersion} or newer to connect.` : collaborationSocketStatus === 'blocked' ? 'This client is not allowed by the workspace owner.' : 'Connecting…'}</span>}
             {activeGraph && (!desktopMode || !localDesktopWorkspace) && collaborationSocketStatus === 'connected' && collaborationConnectionFlaky && <span className="collaboration-connection is-flaky" role="status" aria-live="polite">Flaky connection</span>}
             {activeGraph && collaborators.length > 0 && <span className="canvas-collaborators" title={collaborators.slice(0, 8).map((person) => person.username).concat(collaborators.length > 8 ? [`…and ${collaborators.length - 8} more`] : []).join('\n')}><span className="context-separator">·</span> {collaborators.slice(0, 2).map((person) => person.username).join(', ')}{collaborators.length > 2 ? ` …and ${collaborators.length - 2} more` : ''}</span>}
@@ -10064,7 +10188,7 @@ export function App() {
           </div>
           {isLocked && <div className="canvas-lock-state"><LockKeyhole size={13} /> Locked</div>}
           </div>
-          {isLibraryOpen && <Suspense fallback={<LazyFeatureLoading label="Opening Library…" kind="sidebar" isDesktop={desktopMode} width={sidebarWidths.library} />}><GraphLibraryPanel definitions={availableNodeDefinitions} newNodesUserKey={newNodesUserKey} graphActivity={projectCollaboration.projectId === activeProjectId ? projectCollaboration.graphActivity || [] : []} sidebarWidth={sidebarWidths.library} onSidebarResize={(width) => handleSidebarResize('library', width)} activeSection={librarySection} onActiveSectionChange={setLibrarySection} usageScope={activeProjectId} desktopMode={desktopMode} dockOpen={isControlDockOpen} canImportGraph={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} canEditGraphs={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} unsavedGraphIds={tabs.filter((tab) => tab.isDirty || !savedGraphs.some((saved) => saved.id === tab.id)).map((tab) => tab.id)} onSetGraphEnabled={setGraphEnabled} onImportGraph={handleImportGraph} graphs={savedGraphs} graphValidationReports={graphValidationReportsMap} templates={graphTemplates} snapshots={graphSnapshots} nodePrefabs={nodePrefabs} embedAssets={embedAssets} mediaAssets={mediaAssets} graphVariables={availableVariables} defaultGraphId={defaultGraphId} activeGraph={activeGraph} openGraphIds={tabs.map((tab) => tab.id)} activeTabId={activeTabId} onClose={() => setIsLibraryOpen(false)} onOpenGraph={handleOpenGraph} onOpenGraphReview={handleOpenGraphReview} onUseTemplate={(template) => handleAddTab(template)} onCreateGraph={handleAddBlankGraph} onCreateFunction={handleAddFunctionGraph} onDeleteGraph={handleDeleteSavedGraph} onDeleteGraphs={handleDeleteSavedGraphs} onDuplicateGraph={handleDuplicateGraph} onRenameGraph={handleRenameGraph} onSaveGraph={handleSaveGraph} onSaveTemplate={handleSaveGraphTemplate} onDeleteTemplate={handleDeleteGraphTemplate} onSetDefault={handleSetDefaultGraph} onExportGraph={handleExportGraph} onExportBot={handleExportBot} exportInProgress={exportInProgress} onAddNode={handlePlaceNode} onAddPrefab={(prefab) => handleDropNode({ type: 'prefab', prefabId: prefab.id })} onDeletePrefab={handleDeleteNodePrefab} onCreateEmbed={createEmbedAsset} onCreateComponentsV2={createComponentsV2Asset} onCreateModal={createModalAsset} onOpenEmbed={openEmbedAsset} onOpenModal={openModalAsset} onDeleteEmbed={handleDeleteEmbedAsset} onManageVariables={() => { setRequestedVariableView('variables'); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onManageMedia={() => { setRequestedVariableView('media'); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onCreateSnapshot={async (graph, name) => {
+          {isLibraryOpen && <Suspense fallback={<LazyFeatureLoading label="Opening Library…" kind="sidebar" isDesktop={desktopMode} width={sidebarWidths.library} />}><GraphLibraryPanel definitions={availableNodeDefinitions} newNodesUserKey={newNodesUserKey} graphActivity={projectCollaboration.projectId === activeProjectId ? projectCollaboration.graphActivity || [] : []} sidebarWidth={sidebarWidths.library} onSidebarResize={(width) => handleSidebarResize('library', width)} activeSection={librarySection} onActiveSectionChange={setLibrarySection} usageScope={activeProjectId} desktopMode={desktopMode} dockOpen={isControlDockOpen} showFrequentlyUsed={settings.showFrequentlyUsedLibraryItems !== false} shortcuts={settings.shortcuts} shortcutPlatform={shortcutPlatform} canImportGraph={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} canEditGraphs={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} unsavedGraphIds={tabs.filter((tab) => tab.isDirty || !savedGraphs.some((saved) => saved.id === tab.id)).map((tab) => tab.id)} onSetGraphEnabled={setGraphEnabled} onImportGraph={handleImportGraph} graphs={savedGraphs} graphValidationReports={graphValidationReportsMap} templates={graphTemplates} snapshots={graphSnapshots} nodePrefabs={nodePrefabs} embedAssets={embedAssets} mediaAssets={mediaAssets} graphVariables={availableVariables} defaultGraphId={defaultGraphId} activeGraph={activeGraph} openGraphIds={tabs.map((tab) => tab.id)} activeTabId={activeTabId} onClose={() => setIsLibraryOpen(false)} onOpenGraph={handleOpenGraph} onOpenGraphReview={handleOpenGraphReview} onUseTemplate={(template) => handleAddTab(template)} onCreateGraph={handleAddBlankGraph} onCreateFunction={handleAddFunctionGraph} onDeleteGraph={handleDeleteSavedGraph} onDeleteGraphs={handleDeleteSavedGraphs} onDuplicateGraph={handleDuplicateGraph} onRenameGraph={handleRenameGraph} onSaveGraph={handleSaveGraph} onSaveTemplate={handleSaveGraphTemplate} onDeleteTemplate={handleDeleteGraphTemplate} onSetDefault={handleSetDefaultGraph} onExportGraph={handleExportGraph} onExportBot={handleExportBot} exportInProgress={exportInProgress} onAddNode={handlePlaceNode} onAddPrefab={(prefab) => handleDropNode({ type: 'prefab', prefabId: prefab.id })} onDeletePrefab={handleDeleteNodePrefab} onCreateEmbed={createEmbedAsset} onCreateComponentsV2={createComponentsV2Asset} onCreateModal={createModalAsset} onOpenEmbed={openEmbedAsset} onOpenModal={openModalAsset} onDeleteEmbed={handleDeleteEmbedAsset} onManageVariables={() => { setRequestedVariableView('variables'); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onManageMedia={() => { setRequestedVariableView('media'); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onCreateSnapshot={async (graph, name) => {
             await ensureWorkspaceGraphsSaved();
             const response = await fetch(apiUrl(`/api/graphs/${encodeURIComponent(graph.id)}/snapshots`), { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-arc-token': authToken }, body: JSON.stringify({ graph, name }) });
             const data = await response.json();
@@ -10123,27 +10247,31 @@ export function App() {
                 <span>Try a different search.</span>
               </div>}
             </div>
-            <form className="project-create-form" onSubmit={handleCreateProject}>
-              <TextInput key={projectNameShakeKey} id="new-project-name" label="New project" placeholder="e.g. Moderation bot" value={newProjectName} maxLength={64} error={projectNameInvalid ? 'Enter a project name.' : undefined} wrapperClassName={projectNameInvalid ? 'project-name-invalid-shake' : ''} onChange={(event) => { setNewProjectName(event.target.value); setProjectNameInvalid(false); setProjectError(''); }} />
-              {projectError && <p className="field-error">{projectError}</p>}
+            <div className="project-create-form">
               <div className="project-create-actions">
-                <Button type="submit" icon={Plus} onContextMenu={(event) => openProjectMenu(event, null)} disabled={projectActionsDisabled || maxProjects !== null && projects.length >= maxProjects} loading={projectBusy}>Create project</Button>
+                <Button type="button" icon={Plus} onClick={() => { void openCreateProjectFromTemplate(); }} disabled={projectActionsDisabled || maxProjects !== null && projects.length >= maxProjects} loading={projectBusy}>Create project</Button>
                 <button className="project-import-button" type="button" disabled={projectActionsDisabled || maxProjects !== null && projects.length >= maxProjects} onClick={() => { document.getElementById('project-import-file')?.click(); }}><FileUp size={14} />Import project file</button>
               </div>
               <input id="project-import-file" type="file" accept=".arcproject,application/zip" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) { setProjectImportFile(file); setProjectImportTrusted(false); setProjectImportError(''); setProjectImportSharingWarning(null); setProjectImportSharingApproved(false); setProjectImportCompatibility(null); setProjectImportOldVersionApproved(false); } event.target.value = ''; }} />
               {!localDesktopWorkspace && currentUser?.role === 'admin' && <div className="project-limit-disclosure">
                 <button type="button" className="project-limit-toggle" aria-expanded={projectLimitExpanded} aria-controls="project-limit-panel" onClick={() => setProjectLimitExpanded((expanded) => !expanded)} disabled={projectActionsDisabled}><ChevronDown size={12} aria-hidden="true" />{projectLimitExpanded ? 'Show less' : 'Show more'}</button>
-                <div id="project-limit-panel" className={`project-limit-panel${projectLimitExpanded ? ' is-expanded' : ''}`} aria-hidden={!projectLimitExpanded} inert={!projectLimitExpanded}>
+                <div id="project-limit-panel" className={`project-limit-panel${projectLimitExpanded ? ' is-expanded' : ''}`} aria-hidden={!projectLimitExpanded} inert={!projectLimitExpanded ? '' : undefined}>
                   <div className="project-limit-panel-inner">
                     <label className="project-limit-control"><span>Project limit</span><div><input aria-label="Maximum projects" type="number" min="1" step="1" value={maxProjects ?? ''} placeholder="Unlimited" disabled={projectActionsDisabled} onChange={(event) => { const next = event.target.value; if (next === '') setMaxProjects(null); else if (/^\d+$/.test(next)) setMaxProjects(Number(next)); }} onBlur={(event) => handleSetProjectLimit(event.target.value === '' ? 'unlimited' : Number(event.target.value))} /><button type="button" onClick={() => handleSetProjectLimit('unlimited')} disabled={projectActionsDisabled}>Unlimited</button></div></label>
                   </div>
                 </div>
               </div>}
-            </form>
+            </div>
           </aside>}
           {projectMenu && <div className="project-context-menu" role="menu" style={{ left: projectMenu.x, top: projectMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
-            {projectMenu.kind === 'create' ? <button type="button" role="menuitem" className="project-context-export" disabled={projectActionsDisabled || maxProjects !== null && projects.length >= maxProjects} onClick={() => { setProjectMenu(null); void openCreateProjectFromTemplate(); }}><FileCode2 size={14} />Create from template</button> : <>
+            <div className="context-menu-heading" data-native-submenu>Export</div>
             <button type="button" role="menuitem" className="project-context-export" disabled={projectActionsDisabled} onClick={() => { const project = projectMenu.project; setProjectMenu(null); handleExportProject(project); }}><Download size={14} />Export project</button>
+            <button type="button" role="menuitem" className="project-context-export" disabled={exportInProgress || projectActionsDisabled} onClick={() => {
+              const projectId = projectMenu.project.id;
+              setProjectMenu(null);
+              handleExportBot(projectId);
+            }}><PackageOpen size={14} />Export bot {(settings.shortcuts?.exportBot ?? DEFAULT_SHORTCUTS.exportBot) && <span className="context-shortcut" data-shortcut={settings.shortcuts?.exportBot ?? DEFAULT_SHORTCUTS.exportBot} aria-label={formatShortcut(settings.shortcuts?.exportBot ?? DEFAULT_SHORTCUTS.exportBot, shortcutPlatform)}>{getContextShortcutTokens(formatShortcut(settings.shortcuts?.exportBot ?? DEFAULT_SHORTCUTS.exportBot, shortcutPlatform), shortcutPlatform).map((key, index) => <kbd key={`${key}-${index}`}>{key}</kbd>)}</span>}</button>
+            <div className="context-menu-separator" data-native-submenu-end role="separator" />
             {canManageProjects && <button type="button" role="menuitem" className="project-context-export" disabled={projectActionsDisabled} onClick={() => {
               const project = projectMenu.project;
               setProjectMenu(null);
@@ -10167,12 +10295,32 @@ export function App() {
               setProjectRenameName(project.name);
               setProjectRenameError('');
             }}><Pencil size={14} />Rename project</button>}
-            <button type="button" role="menuitem" className="project-context-export" disabled={exportInProgress || projectActionsDisabled} onClick={() => {
-              const projectId = projectMenu.project.id;
-              setProjectMenu(null);
-              handleExportBot(projectId);
-            }}><Download size={14} />Export bot</button>
             {desktopMode && localDesktopWorkspace && <button type="button" role="menuitem" className="project-context-export" disabled={projectActionsDisabled} onClick={() => { const project = projectMenu.project; setProjectMenu(null); void handleOpenProjectInNewWindow(project); }}><AppWindow size={14} />Open in new window</button>}
+            {desktopMode && localDesktopWorkspace && <button type="button" role="menuitem" className="project-context-export" disabled={projectActionsDisabled} onClick={async () => {
+              const project = projectMenu.project;
+              setProjectMenu(null);
+              try {
+                const { invoke } = await import('@tauri-apps/api/core');
+                const response = await fetch(apiUrl(`/api/projects/${encodeURIComponent(project.id)}/location`), { headers: { 'x-arc-token': authToken } });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Could not locate the project folder.');
+                await invoke('reveal_local_project', { projectId: project.id, projectPath: data.directory || null });
+              } catch (error) {
+                const message = typeof error === 'string' ? error : error?.message || String(error || 'The project folder could not be opened.');
+                arcEvents.emit('toast:notify', { title: 'Could not open project folder', message, type: 'error' });
+              }
+            }}><Folder size={14} />Show in file manager</button>}
+            {desktopMode && localDesktopWorkspace && <button type="button" role="menuitem" className="project-context-export" disabled={projectActionsDisabled} onClick={async () => {
+              const project = projectMenu.project;
+              setProjectMenu(null);
+              try {
+                const response = await fetch(apiUrl(`/api/projects/${encodeURIComponent(project.id)}/properties`), { headers: { 'x-arc-token': authToken } });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Could not read project properties.');
+                const { invoke } = await import('@tauri-apps/api/core');
+                await invoke('open_project_properties_window', { projectId: project.id, apiBaseUrl: window.__ARC_STUDIO_CONFIG__?.apiBaseUrl || window.location.origin, properties: { ...data, theme } });
+              } catch (error) { arcEvents.emit('toast:notify', { title: 'Could not open project properties', message: error.message || 'Project properties could not be loaded.', type: 'error' }); }
+            }}><Database size={14} />Properties</button>}
             <button type="button" role="menuitem" className="project-context-delete" disabled={projects.length <= 1 || projectActionsDisabled} onClick={() => {
               const project = projectMenu.project;
               setProjectMenu(null);
@@ -10202,7 +10350,6 @@ export function App() {
               setProjectDeleteName('');
               setProjectDeleteError('');
             }}><Trash2 size={14} />Delete project</button>
-            </>}
           </div>}
           <LazyMountedFeature Component={BotSettingsModal} isOpen={isBotSidebarOpen} loadingLabel="Opening app settings…" loadingKind="sidebar" isDesktop={desktopMode} presentation="sidebar" sidebarWidth={sidebarWidths.bot} onSidebarResize={(width) => handleSidebarResize('bot', width)} onClose={() => setIsBotSidebarOpen(false)} onViewCommands={() => setCommandBrowserRequest((request) => request + 1)} authToken={authToken} profile={botProfile} onProfileChange={setBotProfile} />
           <LazyMountedFeature Component={PluginStoreModal} isOpen={isPluginStoreOpen} loadingLabel="Opening Plugin Store…" loadingKind="sidebar" isDesktop={desktopMode} sidebarWidth={sidebarWidths.plugins} onSidebarResize={(width) => handleSidebarResize('plugins', width)} onClose={() => setIsPluginStoreOpen(false)} authToken={authToken} canInstall={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} canImportLocal={Boolean(currentUser?.permissions?.includes('*') || (currentUser?.permissions?.includes('graphs:write') && currentUser?.permissions?.includes('plugins:import-local')))} canManageSource={currentUser?.permissions?.includes('*')} onInstalled={handlePluginsChanged} />
@@ -10228,6 +10375,9 @@ export function App() {
         graphNodes={activeNodes}
         nodeDefinitions={availableNodeDefinitions}
         compactContextMenus={settings.compactContextMenus}
+        debugMode={settings.debugMode === true}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
         autoResizeDockOnScroll={settings.autoResizeDockOnScroll !== false}
         authToken={authToken}
         isLocked={isLocked}
@@ -10489,12 +10639,12 @@ export function App() {
           {projectImportCompatibility?.code === 'PROJECT_REQUIRES_NEWER_ARC' && <div className="project-import-compatibility-warning" role="alert"><strong>Update ARC Studio to import this project</strong><p>Created with ARC Studio {projectImportCompatibility.projectVersion}. This workspace runs {projectImportCompatibility.currentVersion || 'an older version'}; open it with ARC Studio {projectImportCompatibility.projectVersion} or newer.</p></div>}
         </div>
       </Modal>
-      <Modal isOpen={projectTemplateDialog} onClose={() => { if (!projectBusy) { setProjectTemplateDialog(false); setProjectError(''); } }} title="Create from template" subtitle="Pick a starter project and give it a name." footer={<><Button variant="secondary" disabled={projectBusy} onClick={() => setProjectTemplateDialog(false)}>Cancel</Button><Button icon={Plus} loading={projectBusy} disabled={!newProjectName.trim() || projectActionsDisabled} onClick={handleCreateProjectFromTemplate}>Create project</Button></>}>
+      <Modal isOpen={projectTemplateDialog} onClose={() => { if (!projectBusy) { setProjectTemplateDialog(false); setProjectError(''); } }} title="Create from template" subtitle="Choose a starter and name your project." footer={<><Button variant="secondary" disabled={projectBusy} onClick={() => setProjectTemplateDialog(false)}>Cancel</Button><Button icon={Plus} loading={projectBusy} disabled={!newProjectName.trim() || projectActionsDisabled || maxProjects !== null && projects.length >= maxProjects} onClick={() => handleCreateProjectFromTemplate()}>Create project</Button></>}>
         <div className="project-template-dialog-form">
-          <TextInput label="Project name" placeholder="e.g. Community bot" value={newProjectName} maxLength={64} autoFocus onChange={(event) => { setNewProjectName(event.target.value); setProjectNameManuallyEdited(true); setProjectNameInvalid(false); setProjectError(''); }} />
+          <TextInput label="Project name" placeholder="Project name" value={newProjectName} maxLength={64} autoFocus onChange={(event) => { setNewProjectName(event.target.value); setProjectNameManuallyEdited(true); setProjectError(''); }} />
           <span className="field-label">Choose a starting point</span>
           <div className="splash-project-templates project-template-cards">
-            {projectStarters.map((starter) => { const Icon = PROJECT_STARTER_ICONS[starter.id] || PackageOpen; return <button key={starter.id} type="button" className={`splash-project-template ${newProjectTemplate === starter.id ? 'is-selected' : ''}`} aria-pressed={newProjectTemplate === starter.id} onClick={() => { setNewProjectTemplate(starter.id); if (!projectNameManuallyEdited) setNewProjectName(starter.name); }}><Icon size={16} /><span><strong>{starter.name}</strong><small>{starter.description}</small></span></button>; })}
+            {projectStarters.map((starter) => { const Icon = PROJECT_STARTER_ICONS[starter.id] || PackageOpen; return <button key={starter.id} type="button" className={`splash-project-template ${newProjectTemplate === starter.id ? 'is-selected' : ''}`} aria-pressed={newProjectTemplate === starter.id} onClick={() => { setNewProjectTemplate(starter.id); if (!projectNameManuallyEdited) setNewProjectName(starter.id === 'blank' ? '' : suggestAvailableProjectName(starter.name, projects.map((project) => project.name))); setProjectError(''); }}><Icon size={16} /><span><strong>{starter.name}</strong><small>{starter.description}</small></span></button>; })}
           </div>
           {projectError && <p className="field-error" role="alert">{projectError}</p>}
         </div>
