@@ -16976,6 +16976,11 @@ body:has(.control-dock.is-resizing) .canvas-collaborator-navigation-layer {
   pointer-events: none !important;
 }
 
+.arc-native-context-menu-open :is(.canvas-context-menu, .graph-context-menu, .project-context-menu, .discord-text-context-menu) {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 .canvas-context-menu.project-asset-picker-context-menu { z-index: 10031; }
 
 @keyframes overlayMenuIn {
