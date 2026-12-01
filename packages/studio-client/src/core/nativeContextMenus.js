@@ -32,20 +32,21 @@ function readText(element) {
 function shortcutTokens(element) {
   const group = element.querySelector('.context-shortcut');
   if (!group) return [];
+  const binding = String(group.dataset.shortcut || '').trim();
+  if (binding) return binding.split('+').map((key) => key.trim()).filter(Boolean);
   const keys = [...group.querySelectorAll('kbd')].map((key) => String(key.textContent || '').trim()).filter(Boolean);
   if (keys.length > 1) return keys;
   const value = keys[0] || '';
   return value.match(/CmdOrCtrl|CommandOrCtrl|Command|Control|Ctrl|Option|Alt|Shift|Super|Cmd|⌘|⌃|⌥|⇧|Backspace|Delete|Enter|Return|Escape|Esc|Space|Arrow(?:Up|Down|Left|Right)|F\d{1,2}|[A-Za-z0-9]|[.,=\-\[\]\\/↑↓←→⌫⌦]/gi) || [];
 }
 
-function getNativeAccelerator(element, isMacOS) {
-  if (!isMacOS) return undefined;
+function getNativeAccelerator(element) {
   const modifiers = [];
   const modifierNames = new Map([
-    ['⌘', 'Command'], ['cmd', 'Command'], ['command', 'Command'], ['cmdorctrl', 'Command'], ['commandorctrl', 'Command'],
+    ['⌘', 'Command'], ['cmd', 'Command'], ['command', 'Command'], ['cmdorctrl', 'CmdOrCtrl'], ['commandorctrl', 'CmdOrCtrl'], ['mod', 'CmdOrCtrl'],
     ['⌃', 'Control'], ['ctrl', 'Control'], ['control', 'Control'],
     ['⌥', 'Option'], ['alt', 'Option'], ['option', 'Option'],
-    ['⇧', 'Shift'], ['shift', 'Shift'], ['super', 'Command']
+    ['⇧', 'Shift'], ['shift', 'Shift'], ['super', 'Super']
   ]);
   let key = '';
   for (const token of shortcutTokens(element)) {
@@ -56,11 +57,12 @@ function getNativeAccelerator(element, isMacOS) {
       continue;
     }
     const aliases = new Map([
-      ['return', 'Enter'], ['esc', 'Escape'], ['space', 'Space'],
+      ['return', 'Enter'], ['esc', 'Escape'], ['space', 'Space'], ['tab', 'Tab'], ['comma', 'Comma'], ['period', 'Period'], ['slash', 'Slash'], ['backslash', 'Backslash'], ['bracketleft', 'BracketLeft'], ['bracketright', 'BracketRight'], ['minus', 'Minus'], ['equal', 'Equal'], ['quote', 'Quote'], ['semicolon', 'Semicolon'], ['backquote', 'Backquote'], ['pageup', 'PageUp'], ['pagedown', 'PageDown'], ['home', 'Home'], ['end', 'End'], ['insert', 'Insert'],
       ['↑', 'ArrowUp'], ['↓', 'ArrowDown'], ['←', 'ArrowLeft'], ['→', 'ArrowRight'],
       ['⌫', 'Backspace'], ['⌦', 'Delete']
     ]);
-    key = aliases.get(token) || (/^f\d{1,2}$/i.test(token) ? token.toUpperCase() : /^[a-z]$/i.test(token) || /^\d$/.test(token) ? token.toUpperCase() : token);
+    const functionKey = /^f(\d{1,2})$/i.exec(token);
+    key = aliases.get(token) || (functionKey && Number(functionKey[1]) <= 24 ? token.toUpperCase() : /^[a-z]$/i.test(token) || /^\d$/.test(token) ? token.toUpperCase() : token);
     break;
   }
   if (!key) return undefined;
@@ -123,7 +125,7 @@ async function makeActionItem(element, options) {
   if (!label) return null;
 
   const icon = await createNativeIcon(getIconSvg(element), options.Image, options.imageCache, options.imageResources);
-  const accelerator = getNativeAccelerator(element, options.isMacOS);
+  const accelerator = getNativeAccelerator(element);
   return {
     id: `arc-context-${++options.nextItemId}`,
     text: label,
@@ -277,9 +279,8 @@ export function installNativeContextMenuBridge() {
   const handlePointerDown = () => clearActive();
   const loadMenuApi = () => menuApiPromise ||= Promise.all([
     import('@tauri-apps/api/menu'),
-    import('@tauri-apps/api/dpi'),
     import('@tauri-apps/api/image')
-  ]).then(([menu, dpi, image]) => ({ ...menu, ...dpi, Image: image.Image }));
+  ]).then(([menu, image]) => ({ ...menu, Image: image.Image }));
 
   const openNativeMenu = async (event, snapshots, id) => {
     const position = getContextPosition(event);
@@ -331,7 +332,7 @@ export function installNativeContextMenuBridge() {
 
       currentMenu = nativeMenu;
       setActive(true);
-      await nativeMenu.popup(new api.LogicalPosition(position.x, position.y));
+      await nativeMenu.popup();
       // macOS and Windows consume the outside click while tracking native menus.
       if (id === requestId && !options.actionSelected && (options.isMacOS || options.isWindows)) dispatchSourceMenuDismissal();
       if (currentMenu === nativeMenu) currentMenu = null;
