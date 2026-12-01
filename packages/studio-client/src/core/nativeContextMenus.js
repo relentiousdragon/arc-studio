@@ -78,15 +78,28 @@ async function createNativeIcon(svg, Image, imageCache, imageResources) {
   if (!svg) return undefined;
 
   const color = getComputedStyle(svg).color || '#5f6878';
-  const markup = svg.outerHTML.replace(/currentColor/g, color);
+  const markup = svg.outerHTML
+    .replace(/currentColor/g, color)
+    .replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ');
   const cacheKey = `${color}:${markup}`;
   if (imageCache.has(cacheKey)) return imageCache.get(cacheKey);
 
   const imagePromise = (async () => {
     let bitmap;
+    let objectUrl;
     try {
       const source = new Blob([markup], { type: 'image/svg+xml' });
-      bitmap = await createImageBitmap(source);
+      try {
+        bitmap = await createImageBitmap(source);
+      } catch {
+        const imageElement = new window.Image();
+        objectUrl = URL.createObjectURL(source);
+        bitmap = await new Promise((resolve, reject) => {
+          imageElement.onload = () => resolve(imageElement);
+          imageElement.onerror = () => reject(new Error('Could not decode the menu icon.'));
+          imageElement.src = objectUrl;
+        });
+      }
       const canvas = document.createElement('canvas');
       canvas.width = 20;
       canvas.height = 20;
@@ -101,6 +114,7 @@ async function createNativeIcon(svg, Image, imageCache, imageResources) {
       return undefined;
     } finally {
       bitmap?.close?.();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     }
   })();
 
@@ -257,6 +271,10 @@ export function installNativeContextMenuBridge() {
   const setActive = (value) => {
     active = value;
     window.__ARC_NATIVE_CONTEXT_MENU_OPEN__ = value;
+    document.documentElement.classList.toggle('arc-native-context-menu-open', value);
+    if (!value) {
+      document.querySelectorAll(`.${SOURCE_CLASS}`).forEach((menu) => menu.classList.remove(SOURCE_CLASS));
+    }
   };
 
   const closeCurrentMenu = async () => {
@@ -333,7 +351,6 @@ export function installNativeContextMenuBridge() {
       currentMenu = nativeMenu;
       setActive(true);
       await nativeMenu.popup();
-      // macOS and Windows consume the outside click while tracking native menus.
       if (id === requestId && !options.actionSelected && (options.isMacOS || options.isWindows)) dispatchSourceMenuDismissal();
       if (currentMenu === nativeMenu) currentMenu = null;
       try { await nativeMenu.close(); } catch {}
