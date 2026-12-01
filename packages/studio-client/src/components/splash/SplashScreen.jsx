@@ -123,7 +123,7 @@ export function SplashScreen({
   const [connecting, setConnecting] = useState(false);
   const [trustPrompt, setTrustPrompt] = useState(null);
   const [trustConfirmed, setTrustConfirmed] = useState(false);
-  const [rememberTrustedWorkspace, setRememberTrustedWorkspace] = useState(true);
+  const [rememberTrustedWorkspace, setRememberTrustedWorkspace] = useState(false);
   const [trustedWorkspaces, setTrustedWorkspaces] = useState(() => {
     try {
       const stored = JSON.parse(localStorage.getItem('arc_trusted_workspaces') || '[]');
@@ -496,7 +496,7 @@ export function SplashScreen({
         return;
       }
       setTrustConfirmed(false);
-      setRememberTrustedWorkspace(true);
+      setRememberTrustedWorkspace(false);
       setTrustPrompt(url);
     } catch (connectionError) {
       const message = connectionError.message || 'Could not connect to this workspace.';
@@ -869,9 +869,9 @@ export function SplashScreen({
           <div className="auth-intro-copy"><h1 aria-label={SETUP_TAGLINE}><span className={`setup-typewriter ${needsSetup && !lowPower && !reducedMotion && typedIntro.length < SETUP_TAGLINE.length ? 'is-typing' : ''}`} aria-hidden="true">{typedIntro}</span></h1></div>
         </section>
         <section className="auth-card" aria-labelledby={remotePending ? undefined : 'auth-title'} aria-label={remotePending ? 'Connect to an external workspace' : undefined}>
-          {!needsProjectOnboarding && desktopMode && <div className="workspace-switcher" role="tablist" aria-label="Workspace type">
+          {!needsProjectOnboarding && desktopMode && <div className={'workspace-switcher' + (localSessionAvailable ? ' has-return-session' : '')} role="tablist" aria-label="Workspace type">
             {localSessionAvailable && <button type="button" className="workspace-back-editor" onClick={onBackToEditor}><ArrowLeft size={14} /> Back to editor</button>}
-            <button type="button" role="tab" aria-selected={workspaceChoice === 'local'} className={workspaceChoice === 'local' ? 'is-active' : ''} onClick={handleSelectLocal}><Laptop2 size={14} /> Local</button>
+            {!localSessionAvailable && <button type="button" role="tab" aria-selected={workspaceChoice === 'local'} className={workspaceChoice === 'local' ? 'is-active' : ''} onClick={handleSelectLocal}><Laptop2 size={14} /> Local</button>}
             <button type="button" role="tab" aria-selected={workspaceChoice === 'remote'} className={workspaceChoice === 'remote' ? 'is-active' : ''} disabled={!networkOnline} title={!networkOnline ? 'External workspaces are unavailable offline' : undefined} onClick={handleSelectRemote}><Globe2 size={14} /> Connect to workspace</button>
           </div>}
           {desktopMode && !networkOnline && <p className="workspace-offline-note" role="status">Offline. You can continue with the Local Workspace.</p>}
