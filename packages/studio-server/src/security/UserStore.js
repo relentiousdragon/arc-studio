@@ -27,6 +27,11 @@ export class UserStore extends EventEmitter {
     this.pendingSessionReplacements = new Map();
     this.sessionDurationMs = 24 * 60 * 60 * 1000; // 24h
     this.rememberedSessionDurationMs = 30 * 24 * 60 * 60 * 1000; // 30d
+    const dummySalt = crypto.randomBytes(16).toString('hex');
+    this.dummyLoginUser = {
+      salt: dummySalt,
+      passwordHash: this.hashPassword(crypto.randomBytes(32).toString('hex'), dummySalt)
+    };
 
     this.ensureDataFile();
     this.loadState();
@@ -303,13 +308,12 @@ export class UserStore extends EventEmitter {
 
     const user = this.users.find((u) => u.username.toLowerCase() === username.trim().toLowerCase());
     if (!user) {
+      this.verifyPassword(password, this.dummyLoginUser);
       throw new Error('Invalid username or password.');
     }
 
     if (!this.verifyPassword(password, user)) {
-      const error = new Error('Invalid username or password.');
-      if (user.isPrimaryAdmin === true) error.ownerPasswordIncorrect = true;
-      throw error;
+      throw new Error('Invalid username or password.');
     }
 
     return this.createAuthenticatedSession(user, rememberMe);
