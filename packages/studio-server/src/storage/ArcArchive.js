@@ -188,6 +188,7 @@ export async function createArcArchive(payload) {
   const contentType = payload.format === 'arc-project-encrypted' ? 'arc-project' : payload.format;
   const entries = [];
   const locations = [];
+  const graphFiles = [];
   let encryptedPayload = null;
   let packagedPayload;
   if (encryptedProject) {
@@ -197,14 +198,30 @@ export async function createArcArchive(payload) {
     encryptedPayload = { name: 'encrypted.bin', sha256: await sha256Hex(encryptedBytes) };
     entries.push({ name: encryptedPayload.name, bytes: encryptedBytes });
     packagedPayload = { ...metadata, format: 'arc-project-encrypted-archive', dataPath: encryptedPayload.name };
+  } else if (payload.format === 'arc-project' && payload.files && typeof payload.files === 'object') {
+    const content = structuredClone(payload);
+    for (const [name, graph] of Object.entries(payload.files)) {
+      if (!/^graphs\/[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(name)) continue;
+      const id = name.slice('graphs/'.length, -'.arcgraph'.length);
+      if (!graph || graph.id !== id || !Array.isArray(graph.nodes) || !Array.isArray(graph.connections)) throw new TypeError(`Project graph ${id} is invalid.`);
+      delete content.files[name];
+      graphFiles.push({ name, bytes: encoder.encode(JSON.stringify(collectAttachments(graph, entries, locations))) });
+    }
+    packagedPayload = collectAttachments(content, entries, locations);
   } else packagedPayload = collectAttachments(payload, entries, locations);
   for (const attachment of locations) attachment.sha256 = await sha256Hex(entries.find((entry) => entry.name === attachment.name).bytes);
-  entries.unshift({ name: 'manifest.json', bytes: encoder.encode(JSON.stringify({ format: 'arc-archive', version: 1, contentType, attachments: locations, ...(encryptedPayload ? { encryptedPayload } : {}) })) });
-  entries.push({ name: 'content.json', bytes: encoder.encode(JSON.stringify(packagedPayload)) });
+  const graphManifest = [];
+  for (const graph of graphFiles) graphManifest.push({ name: graph.name, sha256: await sha256Hex(graph.bytes) });
+  const archiveEntries = [
+    { name: 'manifest.json', bytes: encoder.encode(JSON.stringify({ format: 'arc-archive', version: 1, contentType, attachments: locations, ...(graphManifest.length ? { graphs: graphManifest } : {}), ...(encryptedPayload ? { encryptedPayload } : {}) })) },
+    { name: 'content.json', bytes: encoder.encode(JSON.stringify(packagedPayload)) },
+    ...graphFiles,
+    ...entries
+  ];
   const localParts = [];
   const centralParts = [];
   let localOffset = 0;
-  for (const entry of entries) {
+  for (const entry of archiveEntries) {
     if (!safePath(entry.name) || entry.bytes.length > MAX_ENTRY_BYTES) throw new RangeError('An ARC archive entry is invalid or too large.');
     const name = encoder.encode(entry.name);
     const crc = crc32(entry.bytes);
@@ -238,8 +255,8 @@ export async function createArcArchive(payload) {
   const end = new Uint8Array(22);
   const endView = new DataView(end.buffer);
   endView.setUint32(0, 0x06054b50, true);
-  endView.setUint16(8, entries.length, true);
-  endView.setUint16(10, entries.length, true);
+  endView.setUint16(8, archiveEntries.length, true);
+  endView.setUint16(10, archiveEntries.length, true);
   endView.setUint32(12, centralSize, true);
   endView.setUint32(16, localOffset, true);
   const total = localOffset + centralSize + end.length;
@@ -383,8 +400,22 @@ export async function readArcArchive(input, expectedContentType = '') {
     declared.add(attachment.name);
   }
   for (const name of files.keys()) if (name.startsWith('attachments/') && !declared.has(name)) throw new TypeError('This ARC archive contains an undeclared attachment.');
-  for (const name of files.keys()) if (!['manifest.json', 'content.json', manifest.encryptedPayload?.name].includes(name) && !name.startsWith('attachments/')) throw new TypeError('This ARC archive contains an unsupported file.');
+  for (const name of files.keys()) if (!['manifest.json', 'content.json', manifest.encryptedPayload?.name].includes(name)
+    && !name.startsWith('attachments/') && !/^graphs\/[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(name)) throw new TypeError('This ARC archive contains an unsupported file.');
   const restored = restoreAttachments(payload, files);
+  const declaredGraphs = new Set();
+  for (const graph of manifest.graphs || []) {
+    if (!/^graphs\/[A-Za-z0-9_-]{1,160}\.arcgraph$/.test(graph.name) || declaredGraphs.has(graph.name) || !files.has(graph.name)
+      || !/^[a-f0-9]{64}$/.test(graph.sha256 || '') || await sha256Hex(files.get(graph.name)) !== graph.sha256) throw new TypeError('This ARC archive has an invalid graph file or integrity check.');
+    declaredGraphs.add(graph.name);
+    const value = JSON.parse(decoder.decode(files.get(graph.name)));
+    const restoredGraph = restoreAttachments(value, files);
+    const id = graph.name.slice('graphs/'.length, -'.arcgraph'.length);
+    if (!restoredGraph || restoredGraph.id !== id || !Array.isArray(restoredGraph.nodes) || !Array.isArray(restoredGraph.connections)) throw new TypeError(`Project graph ${id} is invalid.`);
+    if (!restored.files || typeof restored.files !== 'object') restored.files = {};
+    restored.files[graph.name] = restoredGraph;
+  }
+  for (const name of files.keys()) if (name.startsWith('graphs/') && !declaredGraphs.has(name)) throw new TypeError('This ARC archive contains an undeclared graph file.');
   validateArcAttachments(restored, Number.MAX_SAFE_INTEGER);
   return restored;
 }
