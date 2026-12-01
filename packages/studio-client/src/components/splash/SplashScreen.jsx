@@ -114,6 +114,10 @@ export function SplashScreen({
     try { return !desktopConfig.desktop || localStorage.getItem('arc_local_keep_signed_in') !== 'false'; }
     catch { return true; }
   });
+  const [hasLocalOwnerLogin, setHasLocalOwnerLogin] = useState(() => {
+    try { return localStorage.getItem('arc_local_owner_login_seen') === 'true'; }
+    catch { return false; }
+  });
   const [loading, setLoading] = useState(false);
   const [sessionReplacementPending, setSessionReplacementPending] = useState(false);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
@@ -607,6 +611,10 @@ export function SplashScreen({
       }
       setOwnerResetPromptForUsername('');
       if (typeof data.token !== 'string' || !data.user) throw new Error('The workspace returned an invalid sign-in response.');
+      if (desktopMode && workspaceMode === 'local') {
+        try { localStorage.setItem('arc_local_owner_login_seen', 'true'); } catch {}
+        setHasLocalOwnerLogin(true);
+      }
       if (data.user.mustChangePassword) {
         setPasswordChangeSession({ token: data.token, user: data.user, persistSession: !(desktopMode && (workspaceMode === 'remote' ? !rememberPassword : !keepLocalSignedIn)) });
         setRecoveryPassword('');
@@ -1005,7 +1013,7 @@ export function SplashScreen({
                 {desktopMode && workspaceMode === 'remote' && <label className="remember-password"><input type="checkbox" checked={rememberPassword} onChange={(event) => { const checked = event.target.checked; setRememberPassword(checked); try { if (rememberStorageKey) localStorage.setItem(rememberStorageKey, String(checked)); } catch {} if (!checked && credentialOrigin) window.__TAURI_INTERNALS__?.invoke?.('delete_workspace_password', { origin: credentialOrigin }).catch(() => {}); }} /><span>Remember password on this device</span></label>}
                 {desktopMode && workspaceMode === 'local' && !needsSetup && <label className="remember-password"><input type="checkbox" checked={keepLocalSignedIn} onChange={(event) => { const checked = event.target.checked; setKeepLocalSignedIn(checked); try { localStorage.setItem('arc_local_keep_signed_in', String(checked)); if (!checked) localStorage.removeItem('arc_local_session_token'); } catch {} if (!checked) window.__TAURI_INTERNALS__?.invoke?.('delete_local_session_token').catch(() => {}); }} /><span>Keep me signed in</span></label>}
                 {recoveryMessage && <p className="auth-field-hint" role="status">{recoveryMessage}</p>}
-                {!needsSetup && desktopMode && workspaceMode === 'local' && <button className="auth-back" type="button" onClick={() => { setRecoveryMode('local'); setError(''); setRecoveryMessage(''); }}>Forgot password?</button>}
+                {!needsSetup && desktopMode && workspaceMode === 'local' && hasLocalOwnerLogin && <button className="auth-back" type="button" onClick={() => { setRecoveryMode('local'); setError(''); setRecoveryMessage(''); }}>Forgot password?</button>}
                 {showMasterPasswordReset && <button className="auth-back" type="button" onClick={() => { setRecoveryMode('master'); setError(''); setRecoveryMessage(''); }}>Reset owner password with master key</button>}
                 {needsSetup && <><label className="field-label" htmlFor="confirm-password">Confirm password</label><div ref={(element) => { fieldRefs.current.confirmPassword = element; }} className={`auth-input-wrap ${fieldErrors.confirmPassword ? 'has-error' : ''}`}><LockKeyhole size={16} /><input id="confirm-password" type={showConfirmPassword ? 'text' : 'password'} autoComplete="new-password" autoCapitalize="none" autoCorrect="off" spellCheck="false" value={confirmPassword} onChange={updateField('confirmPassword', setConfirmPassword)} placeholder="Confirm password" aria-invalid={Boolean(fieldErrors.confirmPassword)} /><button className="auth-reveal" type="button" onClick={() => setShowConfirmPassword((show) => !show)} aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}>{showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}</button></div>{fieldErrors.confirmPassword && <p className="auth-field-error" role="alert">{fieldErrors.confirmPassword}</p>}</>}
                 {needsSetup && desktopMode && workspaceMode === 'local' && <label className="remember-password"><input type="checkbox" checked={keepLocalSignedIn} onChange={(event) => { const checked = event.target.checked; setKeepLocalSignedIn(checked); try { localStorage.setItem('arc_local_keep_signed_in', String(checked)); if (!checked) localStorage.removeItem('arc_local_session_token'); } catch {} if (!checked) window.__TAURI_INTERNALS__?.invoke?.('delete_local_session_token').catch(() => {}); }} /><span>Keep me signed in</span></label>}
