@@ -841,6 +841,7 @@ export function ControlDock({
         return;
       }
       if (!state?.enabled || state.isLocked || state.isResizing || event.deltaY === 0) return;
+      window.__arcDockWheelGuardUntil = now + 360;
       if (now < wheelGuardUntilRef.current) {
         event.preventDefault();
         return;
@@ -1436,6 +1437,7 @@ export function ControlDock({
       if (addedGuild?.id && !guildOptions.some((guild) => guild.id === addedGuild.id)) guildOptions.push(addedGuild);
       const next = {
         ...data,
+        supportsScopedDeployment: previousReview.supportsScopedDeployment,
         guildOptions,
         gatewayConnected: commandReview.gatewayConnected,
         guildDirectoryError: commandReview.guildDirectoryError,
