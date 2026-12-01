@@ -10,7 +10,7 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["image-png"] }
+tauri = { version = "2", features = ["image-png", "devtools"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
@@ -27,3 +27,8 @@ uuid = { version = "1", features = ["v4"] }
 discord-rich-presence = "1.1"
 tauri-plugin-updater = "2"
 tauri-plugin-notification = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", features = ["NSButton", "NSControl", "NSImage", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", features = ["NSData", "NSGeometry", "NSObject", "NSString", "NSURL"] }
