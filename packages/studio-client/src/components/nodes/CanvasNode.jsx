@@ -205,7 +205,7 @@ function NodeNumberInput({ value, onChange, allowEmpty = false, className = '', 
       onChange?.({ target: { value: nextValue }, currentTarget: { value: nextValue } });
       return true;
     });
-    return <DraftedTextField showCharacterCount longTextEditor={{ label: textStudioLabel, rows: 14 }} field={<textarea {...textareaProps} rows={1} wrap="soft" data-fallback-multiline="true" inputMode="decimal" value={draft} className={`${className} ${emptyIsInvalid ? 'is-empty-number' : ''}`.trim()} aria-invalid={emptyIsInvalid || props['aria-invalid'] || undefined} onChange={handleChange} onBlur={handleBlur} onOpenTextEditor={openTextEditor} />} />;
+    return <DraftedTextField showCharacterCount longTextEditor={{ label: textStudioLabel, rows: 14 }} onOpenTextEditor={openTextEditor} field={<textarea {...textareaProps} rows={1} wrap="soft" data-fallback-multiline="true" inputMode="decimal" value={draft} className={`${className} ${emptyIsInvalid ? 'is-empty-number' : ''}`.trim()} aria-invalid={emptyIsInvalid || props['aria-invalid'] || undefined} onChange={handleChange} onBlur={handleBlur} />} />;
   }
   return <input {...inputProps} type="text" inputMode="decimal" value={draft} className={`${className} ${emptyIsInvalid ? 'is-empty-number' : ''}`.trim()} aria-invalid={emptyIsInvalid || props['aria-invalid'] || undefined} onChange={handleChange} onBlur={handleBlur} />;
 }
@@ -467,12 +467,12 @@ function PropertySuggestInput({ value, onChange, placeholder, ariaLabel, suggest
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck="false"
-        onOpenTextEditor={openTextStudio}
       />;
   const draftedField = <DraftedTextField
     field={field}
     showCharacterCount
     longTextEditor={openFallbackTextStudio ? { label: ariaLabel, rows: 14 } : null}
+    onOpenTextEditor={openTextStudio}
   />;
 
   return (
@@ -551,8 +551,8 @@ function CommandMultiSelect({ options = [], value = [], onChange, ariaLabel }) {
 }
 
 function CanvasNodeView({
-  node, definition, loadFailed = false, loadFailureReason = 'This node type is unavailable.', authToken = '', connectedInputIds = new Set(), connectedOutputIds = new Set(), pinRevealEnabled = true, compactNodes = false, isNodeDragging = false, isConnectingWire = false, autoRevealInputs = false, autoRevealOutputs = false, incomingConnections, nodeById, nodeDefinitionsById, graphVariables = [], eventTemplatePaths = [], templatePreviewValues = {}, callableGraphs = [], selected = false, illuminated = false, simulationMetric = null, simulationActive = false, isLocked = false, findOptions = null, isFindCurrent = false,
-  snappedPin = null, connectingPin = null, appEmojis = [], mediaAssets = [], onUploadMedia, onLoadMediaContent, modalFieldOptions = [], componentsV2SourceConnected = false, onSelect, onDelete, onNodeDataChange, onPinStartConnect, onSocketRevealHover, onSocketRevealLeave, onOpenVariables, onOpenEmbedStudio, onOpenTextStudio, onOpenPermissionStudio, onOpenSlashCommandStudio, onOpenModalStudio, onOpenFunctionGraph
+  node, definition, loadFailed = false, loadFailureReason = 'This node type is unavailable.', authToken = '', connectedInputIds = new Set(), connectedOutputIds = new Set(), pinRevealEnabled = true, compactNodes = false, manageOcclusion = false, deferConfig = false, isCanvasNavigating = false, reservedHeight = 0, isNodeDragging = false, isConnectingWire = false, autoRevealInputs = false, autoRevealOutputs = false, incomingConnections, nodeById, nodeDefinitionsById, graphVariables = [], eventTemplatePaths = [], templatePreviewValues = {}, callableGraphs = [], selected = false, illuminated = false, simulationMetric = null, simulationActive = false, isLocked = false, findOptions = null, isFindCurrent = false,
+  snappedPin = null, connectingPin = null, appEmojis = [], mediaAssets = [], onUploadMedia, onLoadMediaContent, modalFieldOptions = [], componentsV2SourceConnected = false, onSelect, onDelete, onNodeDataChange, onPinStartConnect, onSocketRevealHover, onSocketRevealLeave, onCanvasNodeHover, onOpenVariables, onOpenEmbedStudio, onOpenTextStudio, onOpenPermissionStudio, onOpenSlashCommandStudio, onOpenModalStudio, onOpenFunctionGraph
 }) {
   const nodeDef = definition || { label: node.label || node.type, color: '#778196', category: 'Node', inputs: [], outputs: [] };
   const isDeprecated = Boolean(nodeDef.deprecationMessage);
@@ -564,6 +564,8 @@ function CanvasNodeView({
   const [expandedSocketColumns, setExpandedSocketColumns] = React.useState({ inputs: false, outputs: false });
   const [expandedFallbackFields, setExpandedFallbackFields] = React.useState(false);
   const [dragHoveredPin, setDragHoveredPin] = React.useState(null);
+  const [deferredNodeActive, setDeferredNodeActive] = React.useState(false);
+  const showNodeEditor = !deferConfig || selected || deferredNodeActive;
   React.useEffect(() => { if (!isNodeDragging && !isConnectingWire) setDragHoveredPin(null); }, [isNodeDragging, isConnectingWire]);
   const wireDragWasActive = React.useRef(false);
   const wireDragPointerPosition = React.useRef(null);
@@ -646,6 +648,44 @@ function CanvasNodeView({
     ]
   };
   const cardRef = React.useRef(null);
+  const promoteNodeOnHover = () => {
+    const position = cardRef.current?.parentElement;
+    if (!position || position.classList.contains('is-selected') || position.dataset.canvasHoverRaised) return;
+    const currentDepth = Number.parseInt(position.style.zIndex, 10);
+    if (Number.isFinite(currentDepth) && currentDepth >= 15) return;
+    position.dataset.canvasPreviousDepth = position.style.zIndex;
+    position.dataset.canvasHoverRaised = 'true';
+    position.style.zIndex = '15';
+  };
+  const promoteNodeForDropdown = () => {
+    const position = cardRef.current?.parentElement;
+    if (!position) return;
+    if (!position.dataset.canvasHoverRaised) {
+      position.dataset.canvasPreviousDepth = position.style.zIndex;
+      position.dataset.canvasHoverRaised = 'true';
+    }
+    position.style.zIndex = '30';
+  };
+  const restoreNodeDepth = () => {
+    const position = cardRef.current?.parentElement;
+    if (!position?.dataset.canvasHoverRaised) return;
+    if (position.style.zIndex === '15' || position.style.zIndex === '30') {
+      if (position.dataset.canvasPreviousDepth) position.style.zIndex = position.dataset.canvasPreviousDepth;
+      else position.style.removeProperty('z-index');
+    }
+    delete position.dataset.canvasHoverRaised;
+    delete position.dataset.canvasPreviousDepth;
+  };
+  const activateCanvasHover = React.useCallback(() => {
+    promoteNodeOnHover();
+    onCanvasNodeHover?.(node.id, true, 15);
+    if (deferConfig) setDeferredNodeActive(true);
+  }, [deferConfig, node.id, onCanvasNodeHover]);
+  React.useEffect(() => {
+    if (!manageOcclusion && !deferConfig) return;
+    if (isCanvasNavigating || !cardRef.current?.matches(':hover')) return;
+    activateCanvasHover();
+  }, [activateCanvasHover, deferConfig, isCanvasNavigating, manageOcclusion]);
   React.useEffect(() => attachTemplateAutocomplete(cardRef.current, () => templateContextRef.current), [node.id]);
   const configureTextFields = (element) => {
     if (!element) return;
@@ -701,12 +741,30 @@ function CanvasNodeView({
       className={`canvas-node ${compactNodes ? 'is-compact' : ''} ${selected ? 'is-selected' : ''} ${illuminated ? 'is-illuminated' : ''} ${isLocked ? 'is-locked' : ''} ${loadFailed ? 'is-load-failed' : ''} ${isDeprecated ? 'is-deprecated' : ''} ${targetGraphDisabled ? 'is-disabled-target' : ''}`}
       data-node-card-id={node.id}
       tabIndex={-1}
-      style={{ '--node-accent': nodeDef.color, '--node-rows': rows }}
+      style={{ '--node-accent': nodeDef.color, '--node-rows': rows, minHeight: deferConfig && reservedHeight > 0 ? `${reservedHeight}px` : undefined }}
       ref={(element) => { cardRef.current = element; configureTextFields(element); }}
+      onPointerEnter={manageOcclusion ? () => {
+        const canvas = cardRef.current?.closest('.node-canvas');
+        if (!isCanvasNavigating && !canvas?.classList.contains('is-navigating-camera')) activateCanvasHover();
+      } : undefined}
+      onFocusCapture={manageOcclusion ? (event) => {
+        if (deferConfig) setDeferredNodeActive(true);
+        if (event.target.closest?.('.arc-dropdown')) {
+          promoteNodeForDropdown();
+          onCanvasNodeHover?.(node.id, true, 30);
+        }
+      } : undefined}
       onClick={(event) => { event.stopPropagation(); onSelect?.(node.id, event); }}
       onBlurCapture={(event) => {
         if (event.currentTarget.contains(event.relatedTarget)) return;
-        if (!event.currentTarget.matches(':hover')) setExpandedFallbackFields(false);
+        if (!event.currentTarget.matches(':hover')) {
+          if (manageOcclusion) {
+            restoreNodeDepth();
+            onCanvasNodeHover?.(node.id, false);
+            setDeferredNodeActive(false);
+          }
+          setExpandedFallbackFields(false);
+        }
       }}
       onDoubleClick={(event) => {
         event.stopPropagation();
@@ -718,12 +776,21 @@ function CanvasNodeView({
       aria-disabled={loadFailed || isDeprecated || undefined}
       aria-label={`${node.label || nodeDef.label} node`}
       onPointerLeave={(event) => {
-        const bounds = event.currentTarget.getBoundingClientRect();
-        const pointerInside = event.clientX >= bounds.left && event.clientX <= bounds.right
-          && event.clientY >= bounds.top && event.clientY <= bounds.bottom;
-        if (pointerInside) return;
+        if (manageOcclusion) {
+          if (event.currentTarget.contains(document.activeElement)) return;
+          restoreNodeDepth();
+          onCanvasNodeHover?.(node.id, false);
+        } else {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const pointerInside = event.clientX >= bounds.left && event.clientX <= bounds.right
+            && event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+          if (pointerInside) return;
+        }
         onSocketRevealLeave?.(node.id);
-        if (!event.currentTarget.contains(document.activeElement)) setExpandedFallbackFields(false);
+        if (!event.currentTarget.contains(document.activeElement)) {
+          setExpandedFallbackFields(false);
+          if (manageOcclusion) setDeferredNodeActive(false);
+        }
         if (!isConnectingWire) setExpandedSocketColumns({ inputs: false, outputs: false });
       }}
     >
@@ -735,10 +802,11 @@ function CanvasNodeView({
         {!isLocked && <button className="node-delete" onClick={(event) => { event.stopPropagation(); onDelete?.(node.id); }} title="Delete node" aria-label="Delete node" tabIndex={selected ? 0 : -1}><X size={13} /></button>}
       </header>
       {!compactNodes && <div className="node-title" data-tooltip={node.label && node.label !== nodeDef.label ? `Node type: ${nodeDef.label}` : undefined}>{renderCanvasFindText(node.label || nodeDef.label, findOptions, isFindCurrent)}</div>}
-      <div className="node-pins">
+      <div className={`node-pins${inputs.length === 0 && outputs.length ? ' has-only-outputs' : outputs.length === 0 && inputs.length ? ' has-only-inputs' : ''}`}>
         <NodePinColumn pins={inputs} direction="input" connectedPinIds={connectedInputIds} pinRevealEnabled={pinRevealEnabled} forceExpanded={autoRevealInputs} expanded={expandedSocketColumns.inputs} onExpand={() => setExpandedSocketColumns((current) => ({ ...current, inputs: true }))} onHover={() => onSocketRevealHover?.(node.id, 'inputs')} renderPin={renderPin} />
         <NodePinColumn pins={outputs} direction="output" connectedPinIds={connectedOutputIds} pinRevealEnabled={pinRevealEnabled} forceExpanded={autoRevealOutputs} expanded={expandedSocketColumns.outputs} onExpand={() => setExpandedSocketColumns((current) => ({ ...current, outputs: true }))} onHover={() => onSocketRevealHover?.(node.id, 'outputs')} renderPin={renderPin} />
       </div>
+      {showNodeEditor && <>
       {loadFailed && <div className="node-config node-disabled-target-message" role="status"><AlertTriangle size={13} /><span>{loadFailureReason}</span></div>}
       {!loadFailed && isDeprecated && <div className="node-config node-deprecated-message" role="note"><AlertTriangle size={13} /><span>{nodeDef.deprecationMessage}</span></div>}
       {!loadFailed && !isDeprecated && targetGraphDisabled && <div className="node-config node-disabled-target-message" role="status"><AlertTriangle size={13} /><span>Target graph is disabled. Enable it before this node can run.</span></div>}
@@ -758,6 +826,7 @@ function CanvasNodeView({
         .filter((pin) => ['string', 'number', 'arg'].includes(pin.type) && !pin.id.startsWith('arg_') && !pin.id.startsWith('slot_') && !connectedInputIds.has(pin.id) && typeof node.data?.[pin.id] === 'string' && getTextTemplateSlots(node.data[pin.id]).length)
         .map((pin) => <TemplateVariableHints key={`template-hints-${pin.id}`} value={node.data[pin.id]} graphVariables={graphVariables} inputSlots={getNodeTemplateInputPins(node, nodeDef.inputs, graphVariables).filter((slot) => getTextTemplateSlots(node.data[pin.id]).some((name) => slot.id === `slot_${name}`))} connectedInputIds={connectedInputIds} templatePreviewValues={templatePreviewValues} />)}
       </NodeFallbackTextStudioContext.Provider>
+      </>}
     </article>
   );
 }
@@ -1170,7 +1239,7 @@ function renderNodeConfig(node, nodeDef, update, graphVariables, callableGraphs,
     const totalArguments = countTotalArgs(options);
     return <div className="node-config node-config-stack slash-command-config">
       <label><span className="slash-command-field-label"><span>Command</span>{warning(commandNameIssue, 'Command name issue')}</span><CommandNameField prefix="/" value={node.data?.commandName} onChange={(event) => update('commandName', event.target.value)} label="Slash command name" /></label>
-      <label><span className="slash-command-field-label"><span>Description</span>{warning(commandDescriptionIssue, 'Command description issue')}</span><DraftedTextField showCharacterLimit longTextEditor={{ label: 'Slash command description', maxLength: 100 }} field={<textarea rows={1} wrap="soft" data-fallback-multiline="true" value={node.data?.description ?? ''} maxLength={100} autoCapitalize="none" autoCorrect="off" spellCheck={false} onOpenTextEditor={(draftValue = node.data?.description ?? '') => onOpenTextStudio?.(node, 'description', 'Slash command description', String(draftValue ?? ''), 100)} onChange={(event) => update('description', event.target.value)} onPointerDown={(event) => event.stopPropagation()} placeholder="What this command does" aria-label="Slash command description" />} /></label>
+      <label><span className="slash-command-field-label"><span>Description</span>{warning(commandDescriptionIssue, 'Command description issue')}</span><DraftedTextField showCharacterLimit longTextEditor={{ label: 'Slash command description', maxLength: 100 }} onOpenTextEditor={(draftValue = node.data?.description ?? '') => onOpenTextStudio?.(node, 'description', 'Slash command description', String(draftValue ?? ''), 100)} field={<textarea rows={1} wrap="soft" data-fallback-multiline="true" value={node.data?.description ?? ''} maxLength={100} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(event) => update('description', event.target.value)} onPointerDown={(event) => event.stopPropagation()} placeholder="What this command does" aria-label="Slash command description" />} /></label>
       <section className="slash-command-options-compact">
         <div><strong>{hasCommands ? 'Subcommands & groups' : 'Arguments'}</strong><span>{hasCommands ? `${options.length}/25 (${totalArguments} args)` : `${options.length}/25`}</span></div>
         <button type="button" className="node-config-action node-config-studio-action is-static-hover" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); onOpenSlashCommandStudio?.(node); }}><Plus size={12} /> Edit arguments</button>
@@ -2011,9 +2080,9 @@ function FallbackField({ label, children, keepVisible = false }) {
     const nestedChildren = React.Children.map(child.props.children, attachNumberTextStudio);
     return React.cloneElement(child, undefined, nestedChildren);
   };
-  children = Array.isArray(children)
-    ? children.map(attachNumberTextStudio)
-    : attachNumberTextStudio(children);
+  const childrenWereArray = Array.isArray(children);
+  const attachedChildren = React.Children.toArray(children).map(attachNumberTextStudio);
+  children = childrenWereArray ? attachedChildren : (attachedChildren[0] ?? null);
   const isTextField = React.isValidElement(children)
     && typeof children.props.onChange === 'function'
     && (children.type === 'textarea'
@@ -2045,14 +2114,13 @@ function FallbackField({ label, children, keepVisible = false }) {
       return true;
     })
     : undefined);
-  if (onOpenTextEditor && multilineField.props.onOpenTextEditor !== onOpenTextEditor) multilineField = React.cloneElement(multilineField, { onOpenTextEditor });
   const longTextEditor = isMultilineFallback && onOpenTextEditor
     ? { label, maxLength: children.props.maxLength, rows: 14 }
     : null;
-  return <label className="node-config-fallback"><span>{label}</span><DraftedTextField field={multilineField} showCharacterLimit={Boolean(children.props.maxLength)} showCharacterCount={children.props.maxLength == null} longTextEditor={longTextEditor} /></label>;
+  return <label className="node-config-fallback"><span>{label}</span><DraftedTextField field={multilineField} showCharacterLimit={Boolean(children.props.maxLength)} showCharacterCount={children.props.maxLength == null} longTextEditor={longTextEditor} onOpenTextEditor={onOpenTextEditor} /></label>;
 }
 
-function DraftedTextField({ field, showCharacterLimit = false, showCharacterCount = false, longTextEditor = null }) {
+function DraftedTextField({ field, showCharacterLimit = false, showCharacterCount = false, longTextEditor = null, onOpenTextEditor: onOpenTextEditorProp }) {
   const externalValue = String(field.props.value ?? '');
   const [draft, setDraft] = React.useState(externalValue);
   const [focused, setFocused] = React.useState(false);
@@ -2114,10 +2182,10 @@ function DraftedTextField({ field, showCharacterLimit = false, showCharacterCoun
     writerRef.current.schedule(value);
     field.props.onCompositionEnd?.(event);
   };
-  const onOpenTextEditor = field.props.onOpenTextEditor
+  const onOpenTextEditor = onOpenTextEditorProp || field.props.onOpenTextEditor
     ? (...args) => {
       writerRef.current.flush();
-      return field.props.onOpenTextEditor(draftRef.current, ...args);
+      return (onOpenTextEditorProp || field.props.onOpenTextEditor)?.(draftRef.current, ...args);
     }
     : undefined;
 
@@ -2168,7 +2236,7 @@ function DraftedTextField({ field, showCharacterLimit = false, showCharacterCoun
     },
     onCompositionStart,
     onCompositionEnd,
-    ...(onOpenTextEditor ? { onOpenTextEditor } : {})
+    ...(onOpenTextEditor && !['input', 'textarea'].includes(field.type) ? { onOpenTextEditor } : {})
   });
   const multilineField = field.type === 'textarea' || field.props.as === 'textarea';
   if (showCharacterLimit) return <CharacterLimit className={multilineField ? 'is-below' : ''} value={draft} maxLength={field.props.maxLength}>{textField}</CharacterLimit>;
