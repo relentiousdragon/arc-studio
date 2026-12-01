@@ -1,9 +1,11 @@
+import { readWindowStorage } from './storage.js';
+//
 function getApiBaseUrl() {
   const desktop = Boolean(window.__ARC_STUDIO_CONFIG__?.desktop);
   if (desktop) {
     try {
-      if (localStorage.getItem('arc_workspace_mode') === 'remote') {
-        const remote = new URL(localStorage.getItem('arc_remote_workspace_url') || '');
+      if (readWindowStorage('arc_workspace_mode') === 'remote') {
+        const remote = new URL(readWindowStorage('arc_remote_workspace_url') || '');
         const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(remote.hostname);
         if ((remote.protocol === 'https:' || (remote.protocol === 'http:' && loopback))
           && !remote.username && !remote.password && remote.pathname === '/' && !remote.search && !remote.hash) {
@@ -42,8 +44,15 @@ export function normalizeWorkspaceUrl(value) {
 
 export function apiUrl(path) {
   const base = getApiBaseUrl();
-  if (!base) return path;
-  return new URL(path, `${base}/`).toString();
+  const desktop = Boolean(window.__ARC_STUDIO_CONFIG__?.desktop);
+  const url = new URL(path, base ? `${base}/` : window.location.origin);
+  if (desktop && url.pathname.startsWith('/api/')) {
+    const projectId = String(window.__ARC_ACTIVE_PROJECT_ID__ || window.__ARC_STUDIO_CONFIG__?.startupProjectId || '').trim();
+    const windowId = String(window.__ARC_STUDIO_CONFIG__?.windowId || '').trim();
+    if (projectId) url.searchParams.set('arcProjectId', projectId);
+    if (windowId) url.searchParams.set('arcWindowId', windowId);
+  }
+  return base ? url.toString() : `${url.pathname}${url.search}${url.hash}`;
 }
 
 export function studioWebSocketUrl() {
