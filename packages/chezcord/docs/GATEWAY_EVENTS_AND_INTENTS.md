@@ -1,13 +1,17 @@
 # Gateway events and intents
 
+Chezcord requires Node.js 22 or newer and uses the native `fetch` and `WebSocket` globals.
+
 Chezcord sends the configured intent bitfield when it identifies with Discord. Intents choose event groups, not callback names. Discord also requires privileged intents to be enabled for the application in the Discord Dev Portal. `GUILD_MEMBERS`, `GUILD_PRESENCES`, and `MESSAGE_CONTENT` are privileged.
 
 ## Choosing intents
 
 Use `GatewayIntents` to combine only the event groups the bot needs.
 
-```js
+```ts
 import { Client, GatewayIntents } from 'chezcord';
+
+declare const process: { env: Record<string, string | undefined> };
 
 const client = new Client({
   token: process.env.DISCORD_BOT_TOKEN,
@@ -19,7 +23,7 @@ const client = new Client({
 
 The runtime catalog pairs each Gateway event with its payload type name and required intents. Payload type names refer to entries in `GatewayDispatchPayloadMap`. It also records conditional intent requirrements, privileged intent labels, and application flag bits. ARC Studio derives event node requirements and intent warnings from this same catalog.
 
-```js
+```ts
 import { GatewayEventCatalog } from 'chezcord/gateway-events';
 
 const messageEvent = GatewayEventCatalog.MESSAGE_CREATE;
@@ -73,7 +77,11 @@ The client also forwards these dispatch names directly with their names: `MESSAG
 
 `gatewayDispatch` receives every raw dispatch name and payload, including events that do not have a convenience event on `Client`.
 
-```js
+```ts
+import { Client } from 'chezcord';
+
+const client = new Client();
+
 client.on('gatewayDispatch', (eventName, payload) => {
   if (eventName === 'GUILD_AUDIT_LOG_ENTRY_CREATE') {
     console.log(payload);
@@ -87,16 +95,25 @@ Use `gatewayDispatch` for newer events, events without a direct client alias, or
 
 An interaction can receive one initial acknowledgement. Call `reply()`, `deferReply()`, or `deferUpdate()` once. After deferring a reply, use `editReply()` to fill in the original response.
 
-```js
+```ts
+import { Client } from 'chezcord';
+
+const client = new Client();
+
 client.on('interactionCreate', async (interaction) => {
   if (interaction.data?.name !== 'ping') return;
   await interaction.reply('Pong');
 });
 ```
 
-```js
+```ts
+import { Client } from 'chezcord';
+
+const client = new Client();
+
 client.on('interactionCreate', async (interaction) => {
   await interaction.deferReply({ ephemeral: true });
+  const doSlowWork = async () => 'done';
   const result = await doSlowWork();
   await interaction.editReply(`Finished: ${result}`);
 });
