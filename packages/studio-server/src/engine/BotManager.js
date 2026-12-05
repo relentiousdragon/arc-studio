@@ -2032,6 +2032,11 @@ export class BotManager {
     }
   }
 
+  /**
+   * start the bot, sharing any startup already in progress
+   * @param {string|null} [token]
+   * @returns {Promise<import('chezcord').Client|null>}
+   */
   async startBot(token = null) {
     // share one startup attempt when several callers request a connection together
     if (this.startBotPromise) return this.startBotPromise;
@@ -2044,6 +2049,11 @@ export class BotManager {
     }
   }
 
+  /**
+   * replace the active gateway client and start graph event routing
+   * @param {string|null} [token]
+   * @returns {Promise<import('chezcord').Client|null>}
+   */
   async startBotInternal(token = null) {
     const requestedToken = token ? String(token) : null;
     const configuredToken = this.getBotToken();
@@ -2115,6 +2125,14 @@ export class BotManager {
 
     const activeReadyGraphRuns = new Set();
     const recentGatewayEvents = new Map();
+    /**
+     * find active graphs for an event and execute them together
+     * @param {string} eventName
+     * @param {object} payload
+     * @param {string|null} [onlyGraphId]
+     * @param {object|null} [sharedInteractionState]
+     * @returns {Promise<void>}
+     */
     const dispatchGraphEvent = async (eventName, payload, onlyGraphId = null, sharedInteractionState = null) => {
       const normalizedEventName = ['SLASH_COMMAND', 'BUTTON_CLICK', 'SELECT_MENU', 'MODAL_SUBMIT'].includes(eventName) ? 'INTERACTION_CREATE' : eventName;
       const eventId = ['MESSAGE_CREATE', 'INTERACTION_CREATE'].includes(normalizedEventName)
@@ -2341,6 +2359,11 @@ export class BotManager {
     }
   }
 
+  /**
+   * combine graph intent needs with discord application settings
+   * @param {Array<object>} [graphs]
+   * @returns {Array<object>}
+   */
   getIntentPlan(graphs = [...this.graphs.values()]) {
     // only enabled graphs contribute gateway intents to the connection
     const requiredIntents = new Set(graphs.filter((graph) => graph?.enabled !== false).flatMap((graph) => (graph.nodes || [])
