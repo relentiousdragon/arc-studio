@@ -1672,6 +1672,7 @@ export class PluginStore {
     const plugin = Object.values(readInstalled()).find((item) => item.kind === 'wasm-adapter' && item.nodes?.some((node) => node.type === nodeType));
     const hostPlugin = Object.values(readInstalled()).find((item) => item.kind === 'host-adapter' && item.nodes?.some((node) => node.type === nodeType));
     if (hostPlugin) {
+      // host adapters use bundled code and still require a project permission grant
       const bundled = installedHostAdapter(hostPlugin.id);
       if (!bundled) throw new Error(`Host adapter “${hostPlugin.id}” is not installed correctly.`);
       assertArcStudioCompatible(hostPlugin.name, hostPlugin.minArcStudioVersion || bundled.minArcStudioVersion);
@@ -1710,6 +1711,7 @@ export class PluginStore {
     const modulePath = path.join(adapterDirectory(plugin.id, plugin.version), 'adapter.wasm');
     const moduleStat = fs.statSync(modulePath);
     if (!moduleStat.isFile() || moduleStat.size > 8 * 1024 * 1024) throw new Error(`Adapter “${plugin.name || plugin.id}” has an invalid or oversized installed module.`);
+    // verify installed wasm again so disk changes cannot bypass install checks
     const moduleDigest = createHash('sha256').update(fs.readFileSync(modulePath)).digest('hex');
     if (moduleDigest !== manifest.wasmSha256) throw new Error(`Adapter “${plugin.name || plugin.id}” failed its installed module integrity check.`);
     const result = await runWasmAdapter(modulePath, safeInputs, manifest.limits);
@@ -1729,6 +1731,7 @@ export class PluginStore {
 
   static async install(pluginId, botManager, { autoUpdate = true, installedBy = null, projectDir = '', permissions = [], expectedVersion = '', expectedSha256 = '', expectedRepositoryUrl = '', hostCodeConfirmed = false, ownerApprovedHostCode = false } = {}) {
     if (LOCAL_HOST_ADAPTERS.has(pluginId)) {
+      // host code needs both a review acknowledgement and owner approval
       if (hostCodeConfirmed !== true || ownerApprovedHostCode !== true) throw new Error('Review and accept the host runtime warning before installing this adapter.');
       const definition = LOCAL_HOST_ADAPTERS.get(pluginId);
       assertArcStudioCompatible(definition.name, definition.minArcStudioVersion);
