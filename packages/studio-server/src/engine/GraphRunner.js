@@ -32,6 +32,12 @@ const DISCORD_GUILD_NODE_TYPES = new Set([
   'action_voice_channel_status', 'action_voice_state'
 ]);
 
+/**
+ * read the values returned by a function graph
+ * @param {object} returnNode
+ * @param {(node: object, pinId: string, fallback?: any) => any} resolveInput
+ * @returns {any}
+ */
 function resolveFunctionReturnResult(returnNode, resolveInput) {
   const returnValues = getFunctionReturnValues(returnNode);
   if (returnValues.length === 1 && returnValues[0].legacy) {
@@ -43,6 +49,13 @@ function resolveFunctionReturnResult(returnNode, resolveInput) {
   ]));
 }
 
+/**
+ * add success and error outputs to a function result
+ * @param {any} result
+ * @param {object} node
+ * @param {(node: object, pinId: string, fallback?: any) => any} resolveInput
+ * @returns {object}
+ */
 function addFunctionControlResult(result, node, resolveInput) {
   const output = result && typeof result === 'object' && !Array.isArray(result) ? { ...result } : {};
   if (result !== undefined && (result === null || typeof result !== 'object')) Object.defineProperty(output, FUNCTION_LEGACY_RESULT, { value: result });
@@ -51,6 +64,12 @@ function addFunctionControlResult(result, node, resolveInput) {
   return output;
 }
 
+/**
+ * compare two text values using the node settings
+ * @param {object} node
+ * @param {(pinId: string, fallback?: any) => any} resolveInput
+ * @returns {boolean}
+ */
 function evaluateTextComparison(node, resolveInput) {
   let left = String(resolveInput('text_a', node.data?.text_a ?? ''));
   let right = String(resolveInput('text_b', node.data?.text_b ?? ''));
@@ -77,6 +96,12 @@ const CRYPTO_NODE_TYPES = new Set([
   'action_crypto_encrypt', 'action_crypto_decrypt', 'action_crypto_random'
 ]);
 
+/**
+ * find a submitted value inside nested modal components
+ * @param {Array<object>} components
+ * @param {string} customId
+ * @returns {{ found: boolean, value: any }}
+ */
 function findModalSubmittedValue(components, customId) {
   const visit = (items) => {
     for (const item of Array.isArray(items) ? items : []) {
@@ -90,6 +115,13 @@ function findModalSubmittedValue(components, customId) {
   return visit(components);
 }
 
+/**
+ * collect schema inputs and dynamic text argument pins
+ * @param {object} node
+ * @param {Array<object>} [connections]
+ * @param {Array<object>} [variables]
+ * @returns {Array<object>}
+ */
 function getNodeInputs(node, connections = [], variables = []) {
   const inputs = getNodeBaseInputs(node, connections);
   const knownVariables = new Set(variables.map((variable) => variable.name?.toLowerCase()).filter(Boolean));
@@ -111,11 +143,22 @@ function getNodeInputs(node, connections = [], variables = []) {
   return [...inputs, ...argumentPins.filter((pin) => !existingIds.has(pin.id)), ...[...slots].map((name) => ({ id: `slot_${name}`, label: name, type: 'arg', defaultValue: '' }))];
 }
 
+/**
+ * resolve the declared input pins for a node
+ * @param {object} node
+ * @param {Array<object>} [connections]
+ * @returns {Array<object>}
+ */
 function getNodeBaseInputs(node, connections = []) {
   const schemaPins = resolveDynamicNodePins(NodeDefinitions[node?.type], node, connections);
   return schemaPins?.inputs || NodeDefinitions[node?.type]?.inputs || [];
 }
 
+/**
+ * find a thread id in a discord event payload
+ * @param {object} payload
+ * @returns {string}
+ */
 function extractThreadId(payload) {
   if (!payload) return '';
   if (payload.thread_id) return String(payload.thread_id);
@@ -128,6 +171,12 @@ function extractThreadId(payload) {
   return '';
 }
 
+/**
+ * resolve declared and connected execution outputs for a node
+ * @param {object} node
+ * @param {Array<object>} [connections]
+ * @returns {Array<object>}
+ */
 function getNodeOutputs(node, connections = []) {
   const schemaPins = resolveDynamicNodePins(NodeDefinitions[node?.type], node, connections);
   const outputs = schemaPins?.outputs || NodeDefinitions[node?.type]?.outputs || [];
@@ -141,7 +190,7 @@ function getNodeOutputs(node, connections = []) {
 
 export class GraphRunner {
   /**
-   * Execute a graph for a specific Discord event
+   * execute a graph for a specific discord event
    * @param {object} graph - { nodes: [], connections: [] }
    * @param {string} eventName - e.g. 'MESSAGE_CREATE'
    * @param {object} eventPayload - event data
@@ -151,6 +200,7 @@ export class GraphRunner {
   static async execute(graph, eventName, eventPayload, context) {
     if (graph?.enabled === false) return { executedNodeIds: [], traces: [], error: null, disabled: true };
     const { nodes = [], connections = [] } = graph;
+    // index verified media so nodes can resolve project assets by id
     const projectMediaById = (() => {
       try {
         const values = JSON.parse(fs.readFileSync(path.join(context.projectDir, 'media-assets.json'), 'utf8'));
@@ -166,6 +216,7 @@ export class GraphRunner {
       } catch { return new Map(); }
     })();
     const resolvedProjectMedia = new Map();
+    // load each referenced media file once and verify its contents
     const resolveProjectMedia = async (file) => {
       if (file?.data) return file;
       const asset = projectMediaById.get(file?.assetId || file?.id);
@@ -180,6 +231,8 @@ export class GraphRunner {
       return resolved;
     };
     let appAvatarAttachmentPromise = null;
+    // expose only the template values allowed for this run
+    // project media access is enabled only for nodes that need it
     const templateResolutionOptions = (allowProjectMedia = false) => {
       const appUser = context.client?.user;
       const options = {
@@ -209,6 +262,7 @@ export class GraphRunner {
       deferred: false,
       pending: null
     };
+    // collect execution traces and timing for simulation and debug views
     const executedNodeIds = [];
     const traces = [];
     const debugSteps = [];
@@ -230,6 +284,7 @@ export class GraphRunner {
     };
     const dataCache = new Map(); // `${nodeId}:${pinId}` -> value
     const functionCallResultCache = new Map();
+    // infer variable types from their creators and connected values
     const declaredGraphVariables = Array.isArray(graph.variables) ? graph.variables.filter((variable) => variable && typeof variable.id === 'string') : [];
     const inferReferencedVariableType = (node, seen = new Set()) => {
       if (!node || seen.has(node.id)) return null;
@@ -297,10 +352,14 @@ export class GraphRunner {
     const projectVariables = Array.isArray(context.projectVariables) ? context.projectVariables.filter((variable) => variable && typeof variable.id === 'string') : [];
     const localVariableDefinitions = new Map(graphVariables.map((variable) => [variable.id, variable]));
     const projectVariableDefinitions = new Map(projectVariables.map((variable) => [variable.id, variable]));
+    // keep saved values separate from values created during this run
+    // project values use their own store so multiple graphs can share them
     const persistentVariableValues = context.variablesState instanceof Map ? context.variablesState : new Map();
     const runVariableValues = new Map();
     const projectVariableValues = context.projectVariablesState instanceof Map ? context.projectVariablesState : new Map();
+    // redact secrets introduced by graph values before logging or debugging
     const runtimeSecretValues = new Set();
+    // track runtime secrets so logs and debug output can redact them
     const registerRuntimeSecretValue = (value, seen = new Set()) => {
       if (value === null || value === undefined || seen.has(value) && typeof value === 'object') return;
       runtimeSecretValues.add(value);
@@ -355,6 +414,7 @@ export class GraphRunner {
       }
       return variableReference(node.data?.variableId, node.data?.scope);
     };
+    // create variables discovered while the graph is running
     const createRuntimeVariable = (node, { scope, name, type, value, persist }) => {
       const normalizedScope = scope === 'project' ? 'project' : 'graph';
       const variableId = normalizedScope === 'project'
@@ -393,6 +453,7 @@ export class GraphRunner {
       if (definition?.secret) registerRuntimeSecretValue(values.get(variableId));
       return values.get(variableId);
     };
+    // remove known secret values from text before it reaches logs
     const secretValuesForRedaction = () => {
       const secrets = new Set(runtimeSecretValues);
       for (const variable of [...graphVariables, ...projectVariables]) {
@@ -459,6 +520,7 @@ export class GraphRunner {
       if (context.log) context.log(msg, level, meta);
     };
     const warnedTemplateExpressions = new Set();
+    // warn once when a template references a missing value
     const warnUndefinedTemplate = (node, expression, references = []) => {
       const key = `${node?.id || 'graph'}:${expression}`;
       if (warnedTemplateExpressions.has(key)) return;
@@ -531,6 +593,7 @@ export class GraphRunner {
         return encoded.length > 4000 ? `${encoded.slice(0, 4000)}…` : JSON.parse(encoded);
       } catch { return '[unavailable]'; }
     };
+    // send per node timings to the simulator and debugger
     const recordNodeTiming = (node, startedAt, incomingWire = null, status = 'completed') => {
       const endedAt = performance.now();
       const incoming = incomingWire ? {
@@ -572,6 +635,7 @@ export class GraphRunner {
       return connections.find((c) => c.targetNodeId === nodeId && c.targetPinId === pinId);
     };
 
+    // resolve file inputs from node data, wires, and project media
     const resolveMessageFiles = async (node, connectedFiles, referencedPayload = []) => {
       const embedWire = findInputConnection(node.id, 'embed');
       const embedNode = embedWire && nodes.find((item) => item.id === embedWire.sourceNodeId);
@@ -614,6 +678,7 @@ export class GraphRunner {
       return [...unique.values()];
     };
 
+    // find each unique action connected to an execution output
     const findExecOutputs = (nodeId, pinId = 'exec') => {
       const seenTargets = new Set();
       return connections.filter((connection) => {
@@ -629,6 +694,7 @@ export class GraphRunner {
       return findExecOutputs(nodeId, outputPinId);
     };
 
+    // clear cached values downstream of a changed input
     const invalidateDataDependencies = (nodeId, pinId, seen = new Set()) => {
       const key = `${nodeId}:${pinId}`;
       if (seen.has(key)) return;
@@ -642,6 +708,7 @@ export class GraphRunner {
       for (const wire of connections.filter((item) => item.targetNodeId === source.id)) invalidateDataDependencies(wire.sourceNodeId, wire.sourcePinId, seen);
     };
 
+    // evaluate data outputs lazily so unused branches stay untouched
     const resolveOutput = (sourceNode, pinId, seen = new Set()) => {
       if (!sourceNode) return undefined;
       if (sourceNode.type === 'utility_wire_extender' && (/^value_out_\d+$/.test(pinId) || pinId === 'value_out')) {
@@ -696,6 +763,7 @@ export class GraphRunner {
       }
       const cacheKey = `${sourceNode.id}:${pinId}`;
       if (dataCache.has(cacheKey)) return dataCache.get(cacheKey);
+      // stop recursive data wires from evaluating forever
       if (seen.has(cacheKey)) return undefined;
       seen.add(cacheKey);
 
@@ -985,6 +1053,7 @@ export class GraphRunner {
       return value;
     };
 
+    // read an input from a wire first, then use its saved value
     function resolveDataInput(node, pinId, defaultValue, seen = new Set()) {
       const conn = findInputConnection(node.id, pinId);
       let value;
@@ -1043,6 +1112,7 @@ export class GraphRunner {
       return warnFieldValue(node, pinId, renderedValue);
     }
 
+    // render text with graph, event, and system template values
     function renderNodeTemplate(node, value) {
       return renderTextTemplate(value, (name) => {
         const argumentMatch = /^arg(\d+)$/i.exec(name);
@@ -1154,6 +1224,7 @@ export class GraphRunner {
       return limitEmbedText(builder.toJSON());
     }
 
+    // map interaction aliases before matching event nodes
     const normalizedEvent = ['SLASH_COMMAND', 'BUTTON_CLICK', 'SELECT_MENU', 'MODAL_SUBMIT'].includes(eventName) ? 'INTERACTION_CREATE' : eventName;
     const startNode = eventName === 'FUNCTION_CALL'
       ? (nodes.find((node) => node.type === 'function_input' && findExecOutputs(node.id, 'exec').length > 0)
@@ -1426,6 +1497,7 @@ export class GraphRunner {
     await context.onSimulationStep?.({ ...triggerTiming, type: startNode.type, label: startNode.label || NodeDefinitions[startNode.type]?.label || startNode.type });
     await recordDebugStep(startNode, [], 'triggered', '', triggerTiming);
 
+    // follow action wires with limits for loops and parallel branches
     let flowStepCount = 0;
     const runExecWires = async (currentExecWires, inParallelBranch = false, parallelDepth = 0) => {
       if (context.signal?.aborted) return { error: 'Graph execution cancelled.' };
@@ -1438,10 +1510,12 @@ export class GraphRunner {
       const targetNode = nodes.find((n) => n.id === wire.targetNodeId);
       if (!targetNode) continue;
       if (targetNode.type === 'parallel_join' && inParallelBranch) {
+        // each parallel branch reports its join point to the parent run
         if (reachedJoinId && reachedJoinId !== targetNode.id) return { error: 'A Parallel branch reached more than one Join node.' };
         reachedJoinId = targetNode.id;
         continue;
       }
+          // join is a barrier for parallel branches, not a general flow merge
           if (targetNode.type === 'parallel_join' && !wire.__releasedJoin) return { error: 'Join synchronizes branches started by a Parallel node. For If/Else paths, connect each path directly to the same action node.' };
 
       recordExecutedNode(targetNode.id);
@@ -2012,7 +2086,16 @@ export class GraphRunner {
   }
 }
 
+/**
+ * run a function graph and return its value or control outputs
+ * @param {object} graph
+ * @param {Map<string, any>} argumentValues
+ * @param {object} context
+ * @param {Array<string>} callStack
+ * @returns {any}
+ */
 function evaluateFunctionGraph(graph, argumentValues, context, callStack) {
+  // block direct and indirect recursion before it can exhaust the stack
   if (!graph || callStack.length >= 24 || callStack.includes(graph.id)) return undefined;
   const nodes = graph.nodes || [];
   if (nodes.filter((node) => node.type === 'function_return').length > 1) throw new Error('A function graph can have only one Return Value node.');
@@ -2158,6 +2241,11 @@ function evaluateFunctionGraph(graph, argumentValues, context, callStack) {
   return controlReturn ? addFunctionControlResult(result, controlReturn, resolveInput) : result;
 }
 
+/**
+ * get the starting value for a function input type
+ * @param {string} type
+ * @returns {any}
+ */
 function defaultValueForType(type) {
   if (type === 'number') return 0;
   if (type === 'boolean') return false;
@@ -2166,6 +2254,13 @@ function defaultValueForType(type) {
   return '';
 }
 
+/**
+ * coerce a runtime value to the declared variable type
+ * @param {any} value
+ * @param {string} [type]
+ * @param {any} [fallback]
+ * @returns {any}
+ */
 function coerceVariableValue(value, type = 'string', fallback) {
   if (type === 'number') {
     if (typeof value === 'string' && /^\d{16,22}$/.test(value) && BigInt(value) > BigInt(Number.MAX_SAFE_INTEGER)) return value;
@@ -2188,6 +2283,12 @@ function coerceVariableValue(value, type = 'string', fallback) {
   return value == null ? '' : String(value);
 }
 
+/**
+ * allow safe web or attachment urls in embed fields
+ * @param {any} value
+ * @param {boolean} [allowAttachment]
+ * @returns {string}
+ */
 function safeEmbedUrl(value, allowAttachment = false) {
   const text = String(value || '').trim();
   if (allowAttachment && /^attachment:\/\/[^?#\r\n]{1,100}$/.test(text)) return text;
@@ -2199,6 +2300,11 @@ function safeEmbedUrl(value, allowAttachment = false) {
   }
 }
 
+/**
+ * trim embed text to discord's combined character limit
+ * @param {object} embed
+ * @returns {object}
+ */
 function limitEmbedText(embed) {
   const result = { ...embed };
   let remaining = 6000;
