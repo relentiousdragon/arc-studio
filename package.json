@@ -27,6 +27,7 @@
     "build:client": "npm run sync:version && npm run build --workspace=packages/studio-client && node scripts/mark-client-build.mjs",
     "build": "npm run build:client",
     "test:chezcord": "npm run test --workspace=packages/chezcord",
+    "typecheck:chezcord": "npm run typecheck --workspace=packages/chezcord",
     "test:server": "npm run test --workspace=packages/studio-server",
     "test": "npm run test:chezcord && npm run test:server"
   },
