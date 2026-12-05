@@ -108,6 +108,12 @@ function buildMultipartBody(payload, legacyFileData, legacyFileName) {
   return form;
 }
 
+/**
+ * reuse rate limit state for clients using the same bot token
+ * @param {string|null} token
+ * @param {string} apiBase
+ * @returns {RateLimiter}
+ */
 function getRateLimiter(token, apiBase) {
   if (!token) return new RateLimiter();
   const normalizedToken = String(token).replace(/^Bot\s+/i, '');
@@ -218,6 +224,7 @@ export class RESTClient {
   }
 
   /**
+   * send one discord api request with shared limits and bounded retries
    * @param {string} method
    * @param {string} endpoint
    * @param {object} [options]
