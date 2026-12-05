@@ -57,6 +57,10 @@ export class GatewayShard extends EventEmitter {
     this.destroyed = false;
   }
 
+  /**
+   * open the gateway socket or resume the saved session
+   * @returns {void}
+   */
   connect() {
     if (this.destroyed || this.ws) return;
     this.status = ShardStatus.CONNECTING;
@@ -113,7 +117,9 @@ export class GatewayShard extends EventEmitter {
   }
 
   /**
+   * handle gateway control opcodes and dispatch payloads
    * @param {object} payload
+   * @returns {void}
    */
   handleMessage(payload) {
     if (this.destroyed) return;
@@ -193,8 +199,10 @@ export class GatewayShard extends EventEmitter {
   }
 
   /**
+   * publish dispatch events and update ready session state
    * @param {string} eventName
    * @param {any} data
+   * @returns {void}
    */
   handleDispatch(eventName, data) {
     if (this.destroyed) return;
@@ -227,6 +235,10 @@ export class GatewayShard extends EventEmitter {
     this.emit(eventName, data);
   }
 
+  /**
+   * start jittered heartbeats and reconnect when an ack is missed
+   * @returns {void}
+   */
   startHeartbeat() {
     this.stopHeartbeat();
     clearTimeout(this.heartbeatStartTimer);
@@ -315,6 +327,12 @@ export class GatewayShard extends EventEmitter {
     }
   }
 
+  /**
+   * clear timers and either stop on fatal codes or reconnect
+   * @param {number} code
+   * @param {string} reason
+   * @returns {void}
+   */
   handleClose(code, reason) {
     if (this.destroyed) return;
     this.stopHeartbeat();
