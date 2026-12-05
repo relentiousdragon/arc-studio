@@ -120,27 +120,50 @@ describe('Component Builders', () => {
 });
 
 describe('RateLimiter', () => {
-  test('normalizes parameterized Discord route IDs into generalized bucket keys', () => {
+  test('preserves Discord major resource IDs while normalizing other IDs', () => {
     const limiter = new RateLimiter();
     const key1 = limiter.getRouteKey('/channels/123456789012345678/messages', 'POST');
     const key2 = limiter.getRouteKey('/channels/987654321098765432/messages', 'POST');
-    assert.equal(key1, key2);
-    assert.equal(key1, 'POST:/channels/:id/messages');
+    assert.notEqual(key1, key2);
+    assert.equal(key1, 'POST:/channels/123456789012345678/messages');
+    assert.equal(limiter.getRouteKey('/channels/123456789012345678/messages/987654321098765432', 'GET'), 'GET:/channels/123456789012345678/messages/:id');
   });
 
-  test('handles rate limit header responses', () => {
+  test('maps routes that share a Discord bucket to one major resource bucket', () => {
     const limiter = new RateLimiter();
-    const key = 'GET:/users/@me';
+    const first = limiter.getRouteKey('/channels/123456789012345678/messages', 'GET');
+    const second = limiter.getRouteKey('/channels/123456789012345678/messages/987654321098765432', 'GET');
     const mockHeaders = new Headers({
+      'x-ratelimit-bucket': 'bucket-a',
       'x-ratelimit-remaining': '0',
       'x-ratelimit-reset-after': '2.5'
     });
 
-    limiter.handleHeaders(key, mockHeaders, 200, {});
-    const bucket = limiter.buckets.get(key);
+    limiter.handleHeaders(first, mockHeaders, 200, {});
+    limiter.handleHeaders(second, mockHeaders, 200, {});
+    assert.equal(limiter.resolveBucketKey(first), limiter.resolveBucketKey(second));
+    const bucket = limiter.buckets.get(limiter.resolveBucketKey(first));
     assert.ok(bucket);
     assert.equal(bucket.remaining, 0);
     assert.ok(bucket.resetAt > Date.now());
+  });
+
+  test('keeps route limits separate from global limits and supports cancellation while queued', async () => {
+    const limiter = new RateLimiter();
+    const limitedRoute = limiter.getRouteKey('/channels/123456789012345678/messages', 'GET');
+    const otherRoute = limiter.getRouteKey('/users/@me', 'GET');
+    limiter.handleHeaders(limitedRoute, new Headers({ 'retry-after': '1' }), 429, { retry_after: 1, global: false });
+    assert.equal(limiter.globalResetAt, 0);
+    assert.equal(limiter.getStatus().limited, true);
+
+    const controller = new AbortController();
+    const bucket = limiter.getBucket(limiter.resolveBucketKey(limitedRoute));
+    bucket.remaining = 0;
+    bucket.resetAt = Date.now() + 5000;
+    const pending = limiter.acquire(limitedRoute, { signal: controller.signal });
+    controller.abort(new Error('cancelled'));
+    await assert.rejects(pending, /cancelled/);
+    await limiter.acquire(otherRoute);
   });
 });
 
