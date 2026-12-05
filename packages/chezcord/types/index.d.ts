@@ -566,12 +566,20 @@ export class GatewayShard {
   totalShards: number;
   status: ShardStatusValue;
   connect(): void;
+  startHeartbeat(): void;
+  stopHeartbeat(): void;
+  sendHeartbeat(): void;
+  sendIdentify(): void;
+  sendResume(): void;
   handleMessage(payload: Record<string, unknown>): void;
   handleDispatch(eventName: string, data: unknown): void;
+  handleClose(code: number, reason: string): void;
   updatePresence(presence: GatewayPresence): void;
   send(opcode: number, data: unknown): void;
   closeAndReconnect(code?: number, resume?: boolean): void;
+  scheduleReconnect(): void;
   getDiagnostics(): GatewayDiagnostics;
+  emitDiagnostics(): void;
   destroy(): void;
   on(event: string, listener: (...args: any[]) => void): this;
   once(event: string, listener: (...args: any[]) => void): this;
@@ -583,6 +591,7 @@ export class RESTClient {
   constructor(options?: { token?: string; apiBase?: string });
   token: string | null;
   apiBase: string;
+  pruneInteractionResponseAttempts(now?: number): void;
   setToken(token: string | null): this;
   request<T = unknown>(method: string, endpoint: string, options?: RequestOptions): Promise<T>;
   getCurrentUser<T = DiscordUser>(): Promise<T>;
@@ -652,6 +661,9 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   auth?: boolean;
   maxRetries?: number;
+  signal?: AbortSignal;
+  timeoutMs?: number | null;
+  retry?: boolean;
 }
 
 export interface ApplicationCommand {
@@ -680,11 +692,22 @@ export class InteractionAlreadyAcknowledgedError extends Error {
 
 export class RateLimiter {
   constructor();
+  buckets: Map<string, RateLimitBucket>;
+  bucketRoutes: Map<string, string>;
+  globalResetAt: number;
+  readonly rateLimitedUntil: number;
   getRouteKey(route: string, method: string): string;
-  acquire(routeKey: string): Promise<void>;
+  resolveBucketKey(routeKey: string): string;
+  getBucket(bucketKey: string): RateLimitBucket;
+  acquire(routeKey: string, options?: { signal?: AbortSignal }): Promise<void>;
   handleHeaders(routeKey: string, headers: Headers, status: number, body: unknown): void;
-  getStatus(): { limited: boolean; rateLimitedUntil: number; remainingMs: number };
-  on(event: 'rateLimit', listener: (event: { route: string; scope: 'global' | 'route'; retryAfterMs: number; rateLimitedUntil: number }) => void): this;
+  getStatus(): { limited: boolean; rateLimitedUntil: number; globalRateLimitedUntil: number; remainingMs: number };
+  on(event: 'rateLimit', listener: (event: { route: string; bucket: string; scope: 'global' | 'route'; retryAfterMs: number; rateLimitedUntil: number }) => void): this;
+}
+
+export interface RateLimitBucket {
+  remaining: number;
+  resetAt: number;
 }
 
 export class InteractionSecurity {
@@ -708,6 +731,10 @@ export class CommandStatistics {
   getCommand(name: string, options?: { days?: number | 'forever' }): Record<string, unknown>;
   exportState(): Record<string, unknown>;
   getTrackingState(): { commandUsage: boolean; uniqueUsers: boolean; returningUsers: boolean };
+  getCommandCounts(cutoff: { day: string; timestamp: number }): Array<[string, number]>;
+  countUsers(source: Record<string, unknown>, cutoff: { day: string; timestamp: number }, returningOnly?: boolean): number;
+  countUsersForCommand(source: Record<string, unknown>, command: string, cutoff: { day: string; timestamp: number }, returningOnly?: boolean): number;
+  prune(now?: number): void;
 }
 export const DEFAULT_STATISTICS_SETTINGS: Readonly<Required<StatisticsSettings>>;
 export const DISCORD_ERROR_CODES: Map<number, string>;
