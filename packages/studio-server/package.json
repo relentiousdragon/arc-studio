@@ -18,7 +18,7 @@
     "dayjs": "^1.11.23",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "ws": "^8.18.0"
+    "ws": "^8.23.0"
   },
   "optionalDependencies": {
     "mongodb": "^6.21.0"
