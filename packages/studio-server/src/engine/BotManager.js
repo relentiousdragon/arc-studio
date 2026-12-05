@@ -2033,6 +2033,7 @@ export class BotManager {
   }
 
   async startBot(token = null) {
+    // share one startup attempt when several callers request a connection together
     if (this.startBotPromise) return this.startBotPromise;
     const pendingStart = this.startBotInternal(token);
     this.startBotPromise = pendingStart;
@@ -2047,6 +2048,7 @@ export class BotManager {
     const requestedToken = token ? String(token) : null;
     const configuredToken = this.getBotToken();
     if (this.client && ['CONNECTING', 'ONLINE'].includes(this.status) && (!requestedToken || requestedToken === configuredToken)) return this.client;
+    // invalidate older startup work when a newer start or stop takes over
     const startGeneration = ++this.botStartGeneration;
     this.graphWebSockets.closeAll();
     this.webSocketDispatchGraphEvent = null;
@@ -2119,6 +2121,7 @@ export class BotManager {
         ? payload?.id || payload?.message?.id || payload?.interaction?.id
         : null;
       if (eventId && !onlyGraphId) {
+        // gateway aliases can report the same message or interaction more than once
         const dedupeKey = `${normalizedEventName}:${eventId}`;
         const now = Date.now();
         for (const [key, timestamp] of recentGatewayEvents) if (now - timestamp > 120000) recentGatewayEvents.delete(key);
@@ -2127,6 +2130,7 @@ export class BotManager {
         while (recentGatewayEvents.size > 5000) recentGatewayEvents.delete(recentGatewayEvents.keys().next().value);
       }
       const interactionState = normalizedEventName === 'INTERACTION_CREATE'
+        // listeners share one acknowledgement state because discord accepts one innitial response
         ? sharedInteractionState || { applicationId: payload?.application_id || '', acknowledged: false, deferred: false, pending: null }
         : null;
       const listeningGraphs = [...this.graphs.values()].filter((graph) => graph.enabled !== false && graph.graphType !== 'function'
@@ -2338,6 +2342,7 @@ export class BotManager {
   }
 
   getIntentPlan(graphs = [...this.graphs.values()]) {
+    // only enabled graphs contribute gateway intents to the connection
     const requiredIntents = new Set(graphs.filter((graph) => graph?.enabled !== false).flatMap((graph) => (graph.nodes || [])
       .flatMap((node) => NodeDefinitions[node.type]?.gatewayIntents || [])
       .map(normalizeGatewayIntentName)));
