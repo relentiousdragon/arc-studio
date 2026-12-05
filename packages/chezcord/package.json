@@ -29,7 +29,8 @@
     }
   },
   "scripts": {
-    "test": "node --test tests/unit.test.js"
+    "test": "node --test tests/*.test.js",
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext --types node type-tests/public-api.mts && node scripts/check-doc-examples.mjs"
   },
   "keywords": [
     "discord",
@@ -41,6 +42,10 @@
   "author": "relentiousdragon (https://github.com/relentiousdragon)",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
   }
 }
