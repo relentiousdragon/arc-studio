@@ -12,6 +12,8 @@ const MAX_ATTACHMENT_REQUEST_BYTES = 24 * 1024 * 1024;
 const INTERACTION_RESPONSE_RETENTION_MS = 15 * 60 * 1000;
 const commandDeployments = new Map();
 const sharedRateLimiters = new Map();
+const SAFE_RETRY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']);
+const TRANSIENT_SERVER_STATUSES = new Set([500, 502, 503, 504]);
 //
 function formatDiscordErrorMessage(status, code, rawError) {
   const discordMessage = typeof rawError === 'string' ? rawError : rawError?.message;
@@ -114,6 +116,35 @@ function getRateLimiter(token, apiBase) {
   return sharedRateLimiters.get(key);
 }
 
+function retryDelay(attempt, response = null) {
+  const retryAfter = Number(response?.headers?.get('retry-after'));
+  if (Number.isFinite(retryAfter) && retryAfter > 0) return Math.min(30_000, retryAfter * 1000);
+  const backoff = Math.min(5000, 250 * (2 ** Math.max(0, attempt - 1)));
+  return backoff + Math.floor(Math.random() * 150);
+}
+
+function combineRequestSignals(signal, timeoutMs) {
+  const timeoutController = timeoutMs == null ? null : new AbortController();
+  const timeout = timeoutController ? setTimeout(() => {
+    timeoutController.abort(new DOMException(`Discord request timed out after ${timeoutMs} ms.`, 'TimeoutError'));
+  }, timeoutMs) : null;
+  const signals = [signal, timeoutController?.signal].filter(Boolean);
+  return {
+    signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+    cleanup: () => { if (timeout) clearTimeout(timeout); }
+  };
+}
+
+function waitForRetry(milliseconds, signal) {
+  if (signal?.aborted) return Promise.reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(done, milliseconds);
+    function done() { signal?.removeEventListener('abort', abort); resolve(); }
+    function abort() { clearTimeout(timer); signal?.removeEventListener('abort', abort); reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError')); }
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
 function applicationCommandKey(command) {
   return `${Number(command?.type || 1)}:${String(command?.name || '').toLowerCase()}`;
 }
@@ -194,6 +225,9 @@ export class RESTClient {
    * @param {object} [options.headers]
    * @param {boolean} [options.auth=true]
    * @param {number} [options.maxRetries=3]
+   * @param {AbortSignal} [options.signal]
+   * @param {number|null} [options.timeoutMs=15000]
+   * @param {boolean} [options.retry]
    * @returns {Promise<any>}
    */
   async request(method, endpoint, options = {}) {
@@ -202,8 +236,18 @@ export class RESTClient {
       query,
       headers = {},
       auth = true,
-      maxRetries = 3
+      maxRetries: requestedMaxRetries,
+      signal,
+      timeoutMs = 15000,
+      retry
     } = options;
+
+    const normalizedMethod = String(method).toUpperCase();
+    const retrySafe = retry ?? SAFE_RETRY_METHODS.has(normalizedMethod);
+    const retryCount = Number(requestedMaxRetries ?? 3);
+    const maxRetries = Number.isFinite(retryCount) ? Math.min(10, Math.max(1, Math.floor(retryCount))) : 3;
+    const timeoutNumber = Number(timeoutMs);
+    const normalizedTimeout = timeoutMs == null ? null : Number.isFinite(timeoutNumber) ? Math.min(2_147_000_000, Math.max(1, timeoutNumber)) : 15000;
 
     const routeKey = this.rateLimiter.getRouteKey(endpoint, method);
     let url = endpoint.startsWith('http') ? endpoint : `${this.apiBase}${endpoint}`;
@@ -222,7 +266,8 @@ export class RESTClient {
 
     while (attempts < maxRetries) {
       attempts++;
-      await this.rateLimiter.acquire(routeKey);
+      await this.rateLimiter.acquire(routeKey, { signal });
+      const requestSignals = combineRequestSignals(signal, normalizedTimeout);
 
       const requestHeaders = {
         'User-Agent': this.userAgent,
@@ -250,25 +295,35 @@ export class RESTClient {
         response = await globalThis.fetch(url, {
           method,
           headers: requestHeaders,
-          body: requestBody
+          body: requestBody,
+          signal: requestSignals.signal
         });
       } catch (err) {
-        if (attempts >= maxRetries) throw err;
-        await new Promise((resolve) => setTimeout(resolve, 500 * attempts));
+        requestSignals.cleanup();
+        if (signal?.aborted) throw signal.reason || err;
+        if (!retrySafe || attempts >= maxRetries) throw err;
+        await waitForRetry(retryDelay(attempts), signal);
         continue;
       }
 
       let parsedData = null;
-      const contentType = response.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        try {
-          parsedData = await response.json();
-        } catch {
-          parsedData = null;
+      try {
+        const contentType = response.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          try {
+            parsedData = await response.json();
+          } catch (error) {
+            if (requestSignals.signal?.aborted) throw requestSignals.signal.reason || error;
+            parsedData = null;
+          }
+        } else if (response.status !== 204) {
+          parsedData = await response.text();
         }
-      } else if (response.status !== 204) {
-        parsedData = await response.text();
+      } catch (error) {
+        requestSignals.cleanup();
+        throw error;
       }
+      requestSignals.cleanup();
 
       this.rateLimiter.handleHeaders(routeKey, response.headers, response.status, parsedData);
 
@@ -278,10 +333,11 @@ export class RESTClient {
           const errorMsg = formatDiscordErrorMessage(429, errorCode, parsedData) || 'Discord API rate limit exceeded.';
           throw new DiscordAPIError(errorMsg, 429, errorCode, parsedData);
         }
-        const retryAfterMs = (parsedData && parsedData.retry_after)
-          ? parsedData.retry_after * 1000
-          : 1000;
-        await new Promise((resolve) => setTimeout(resolve, retryAfterMs));
+        continue;
+      }
+
+      if (retrySafe && TRANSIENT_SERVER_STATUSES.has(response.status) && attempts < maxRetries) {
+        await waitForRetry(retryDelay(attempts, response), signal);
         continue;
       }
 
