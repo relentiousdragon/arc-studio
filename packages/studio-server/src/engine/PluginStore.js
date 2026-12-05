@@ -1229,6 +1229,12 @@ export class PluginStore {
     }))];
   }
 
+  /**
+   * read grants that belong to this plugin installation and project
+   * @param {string} projectDir
+   * @param {string} pluginId
+   * @returns {Array<string>}
+   */
   static projectPermissions(projectDir, pluginId) {
     const plugin = readInstalled()[pluginId];
     if (!projectDir || !plugin?.installationId) return [];
@@ -1238,6 +1244,13 @@ export class PluginStore {
     catch { return []; }
   }
 
+  /**
+   * save the project's approved permissions for an installed plugin
+   * @param {string} projectDir
+   * @param {string} pluginId
+   * @param {Array<string>} requested
+   * @returns {Array<string>}
+   */
   static setProjectPermissions(projectDir, pluginId, requested) {
     if (!projectDir) throw new Error('The active project is unavailable.');
     const installed = readInstalled()[pluginId];
@@ -1668,6 +1681,13 @@ export class PluginStore {
     }
   }
 
+  /**
+   * run a host or wasm adapter after checking its permissions and data
+   * @param {string} nodeType
+   * @param {object} inputs
+   * @param {{ projectDir?: string }} [options]
+   * @returns {Promise<object>}
+   */
   static async executeAdapter(nodeType, inputs, { projectDir = '' } = {}) {
     const plugin = Object.values(readInstalled()).find((item) => item.kind === 'wasm-adapter' && item.nodes?.some((node) => node.type === nodeType));
     const hostPlugin = Object.values(readInstalled()).find((item) => item.kind === 'host-adapter' && item.nodes?.some((node) => node.type === nodeType));
@@ -1729,6 +1749,13 @@ export class PluginStore {
     return outputs;
   }
 
+  /**
+   * install a reviewed catalogue plugin or approved local adapter
+   * @param {string} pluginId
+   * @param {object} botManager
+   * @param {object} [options]
+   * @returns {Promise<object>}
+   */
   static async install(pluginId, botManager, { autoUpdate = true, installedBy = null, projectDir = '', permissions = [], expectedVersion = '', expectedSha256 = '', expectedRepositoryUrl = '', hostCodeConfirmed = false, ownerApprovedHostCode = false } = {}) {
     if (LOCAL_HOST_ADAPTERS.has(pluginId)) {
       // host code needs both a review acknowledgement and owner approval
