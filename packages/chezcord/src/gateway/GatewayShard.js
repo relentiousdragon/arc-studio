@@ -128,6 +128,7 @@ export class GatewayShard extends EventEmitter {
         this.heartbeatInterval = d.heartbeat_interval;
         this.startHeartbeat();
 
+        // resume only when both pieces of session state are still available
         if (this.sessionId && this.sequence !== null) {
           this.sendResume();
         } else {
@@ -169,6 +170,7 @@ export class GatewayShard extends EventEmitter {
           this.resumeGatewayUrl = null;
         }
         clearTimeout(this.invalidSessionTimer);
+        // spread retries so many invalid sessions do not reconnect together
         this.invalidSessionTimer = setTimeout(() => {
           this.invalidSessionTimer = null;
           if (resumable) {
@@ -230,6 +232,7 @@ export class GatewayShard extends EventEmitter {
     clearTimeout(this.heartbeatStartTimer);
     this.lastHeartbeatAck = true;
 
+    // randomize the first heartbeat to avoid every shard sending at once
     const jitter = Math.floor(Math.random() * this.heartbeatInterval);
     this.heartbeatStartTimer = setTimeout(() => {
       this.heartbeatStartTimer = null;
@@ -237,6 +240,7 @@ export class GatewayShard extends EventEmitter {
       this.sendHeartbeat();
       this.heartbeatTimer = setInterval(() => {
         if (!this.lastHeartbeatAck) {
+          // a missing ack means the socket may be alive but no longer usable
           this.emit('debug', `[Shard ${this.shardId}] Heartbeat ACK missed! Triggering zombie reconnect.`);
           this.closeAndReconnect(GatewayCloseCodes.UNKNOWN_ERROR, true);
           return;
@@ -326,6 +330,7 @@ export class GatewayShard extends EventEmitter {
     this.emit('debug', `[Shard ${this.shardId}] Closed with code ${code}: ${reason || 'No reason'}`);
 
     if (FatalCloseCodes.has(code)) {
+      // fatal codes require user action, so reconnecting would only repeat the failure
       const err = new Error(`Discord Gateway Fatal Close Code ${code}: ${reason}`);
       this.emit('fatalError', err);
       this.destroy();
