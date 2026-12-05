@@ -111,6 +111,7 @@ function buildMultipartBody(payload, legacyFileData, legacyFileName) {
 function getRateLimiter(token, apiBase) {
   if (!token) return new RateLimiter();
   const normalizedToken = String(token).replace(/^Bot\s+/i, '');
+  // share cooldowns between clients without keeping the token in the map key
   const key = `${apiBase}\u0000${createHash('sha256').update(normalizedToken).digest('hex')}`;
   if (!sharedRateLimiters.has(key)) sharedRateLimiters.set(key, new RateLimiter());
   return sharedRateLimiters.get(key);
@@ -266,6 +267,7 @@ export class RESTClient {
 
     while (attempts < maxRetries) {
       attempts++;
+      // wait for shared route limits before starting the request timeout
       await this.rateLimiter.acquire(routeKey, { signal });
       const requestSignals = combineRequestSignals(signal, normalizedTimeout);
 
@@ -300,6 +302,7 @@ export class RESTClient {
         });
       } catch (err) {
         requestSignals.cleanup();
+        // only retry methods that are safe to repeat unless the caller opts in
         if (signal?.aborted) throw signal.reason || err;
         if (!retrySafe || attempts >= maxRetries) throw err;
         await waitForRetry(retryDelay(attempts), signal);
@@ -328,6 +331,7 @@ export class RESTClient {
       this.rateLimiter.handleHeaders(routeKey, response.headers, response.status, parsedData);
 
       if (response.status === 429) {
+        // the limiter owns the retry delay so every client observes the same cooldown
         if (attempts >= maxRetries) {
           const errorCode = parsedData?.code || 0;
           const errorMsg = formatDiscordErrorMessage(429, errorCode, parsedData) || 'Discord API rate limit exceeded.';
