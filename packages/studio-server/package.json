@@ -21,7 +21,7 @@
     "ws": "^8.23.0"
   },
   "optionalDependencies": {
-    "mongodb": "^6.21.0"
+    "mongodb": "^6.22.0"
   },
   "license": "Apache-2.0"
 }
