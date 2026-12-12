@@ -11,6 +11,7 @@ import { apiUrl } from '../../core/api.js';
 import { xhrJson } from '../../core/xhrJson.js';
 import { onPageBlur } from '../../core/pageFocus.js';
 import { readAppStorage, writeAppStorage } from '../../core/storage.js';
+import { readProjectRegressionTests, writeProjectRegressionTests } from '../../core/regressionTestStorage.js';
 import { isDesktopPromptActive } from '../../core/desktopPrompts.js';
 import { AnimatedDropdown } from '../ui/CustomControls.jsx';
 import { CharacterLimit, NumberInput, Toggle } from '../ui/Inputs.jsx';
@@ -27,8 +28,8 @@ const DEFAULT_MOCK_PERMISSIONS = Object.freeze([
   'ViewChannel', 'SendMessages', 'EmbedLinks', 'AttachFiles', 'ReadMessageHistory', 'UseApplicationCommands', 'AddReactions'
 ]);
 const HTTP_METHOD_OPTIONS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].map((value) => ({ value, label: value }));
-const DOCK_TAB_ORDER = ['console', 'simulator', 'hub'];
-const DEBUG_DOCK_TAB_ORDER = ['console', 'simulator', 'debug', 'hub'];
+const DOCK_TAB_ORDER = ['console', 'simulator', 'tests', 'hub'];
+const DEBUG_DOCK_TAB_ORDER = ['console', 'simulator', 'tests', 'debug', 'hub'];
 
 const EMPTY_DEBUG_VALUES = [];
 //
@@ -139,6 +140,12 @@ function duplicateSlashCommandMessage(name) {
   return `Slash command /${name} is defined more than once. Names must be unique.`;
 }
 
+function sameExecutedNodes(actual = [], expected = []) {
+  const actualNodes = [...actual].map(String).sort();
+  const expectedNodes = [...expected].map(String).sort();
+  return JSON.stringify(actualNodes) === JSON.stringify(expectedNodes);
+}
+
 function flattenReviewedSlashOptions(options = [], parents = []) {
   return (Array.isArray(options) ? options : []).flatMap((option) => {
     const type = Number(option.type || 3);
@@ -179,7 +186,7 @@ function resolveLogNodeTarget(log, activeTabId) {
 
 export function ControlDock({
   logs = [], botStatus = 'DISCONNECTED', discordAuthWarning = null, botMetrics = {}, botProfile, activeTabId, activeProjectId = '', authToken, onEmojisChange, emojiCacheScope = '', networkOnline = true, cachedAppEmojis = [], debugMode = false, settings = {}, onUpdateSettings,
-  graphs = [], graphLookup = new Map(), graphValidationReports = [], graphNodes = [], nodeDefinitions = BuiltInNodeDefinitions, compactContextMenus = false, autoResizeDockOnScroll = true, isLocked = false, canControlBot = false, desktopMode = false, consoleOpenRequest = 0, gatewayStartedRequest = 0, commandBrowserRequest = 0, onClearLogs, onStartBot, onStopBot, onEnsureGraphsSaved, onOpenGraph, onTraceLog, onTraceIssue, onIntentSummaryChange, onOpenTextStudio, onOpenChange
+  graphs = [], graphLookup = new Map(), graphValidationReports = [], graphNodes = [], nodeDefinitions = BuiltInNodeDefinitions, compactContextMenus = false, autoResizeDockOnScroll = true, isLocked = false, canControlBot = false, desktopMode = false, consoleOpenRequest = 0, testsOpenRequest = 0, gatewayStartedRequest = 0, commandBrowserRequest = 0, onClearLogs, onStartBot, onStopBot, onEnsureGraphsSaved, onOpenGraph, onTraceLog, onTraceIssue, onIntentSummaryChange, onOpenTextStudio, onOpenChange, onRegressionTestsChange
 }) {
   const [isOpen, setIsOpen] = useState(false);
   useEffect(() => {
@@ -194,6 +201,7 @@ export function ControlDock({
   activeTabRef.current = activeTab;
   const [canvasDebugContext, setCanvasDebugContext] = useState({});
   const lastConsoleShortcutRequestRef = useRef(consoleOpenRequest);
+  const lastTestsOpenRequestRef = useRef(testsOpenRequest);
   const lastGatewayStartedRequestRef = useRef(gatewayStartedRequest);
   useEffect(() => {
     if (!isOpen || activeTab !== 'hub' || !authToken || !networkOnline || !canControlBot) return undefined;
@@ -378,6 +386,18 @@ export function ControlDock({
     try { const raw = readAppStorage('arc_simulation_fixtures'); const parsed = raw ? JSON.parse(raw) : []; return Array.isArray(parsed) ? parsed : []; }
     catch { return []; }
   });
+  const [regressionTestState, setRegressionTestState] = useState(() => ({ projectId: activeProjectId, tests: readProjectRegressionTests(activeProjectId) }));
+  const regressionTests = regressionTestState.projectId === activeProjectId ? regressionTestState.tests : [];
+  useEffect(() => { setRegressionTestState({ projectId: activeProjectId, tests: readProjectRegressionTests(activeProjectId) }); }, [activeProjectId]);
+  const updateRegressionTests = (tests) => {
+    setRegressionTestState({ projectId: activeProjectId, tests });
+    writeProjectRegressionTests(activeProjectId, tests);
+    onRegressionTestsChange?.(tests, activeProjectId);
+  };
+  const [regressionTestName, setRegressionTestName] = useState('');
+  const [showSaveRegressionTest, setShowSaveRegressionTest] = useState(false);
+  const [regressionExpectation, setRegressionExpectation] = useState('sequence');
+  const [runningRegressionTests, setRunningRegressionTests] = useState(false);
   const [fixtureName, setFixtureName] = useState('');
   const [showFixtureName, setShowFixtureName] = useState(false);
   const [selectedFixtureId, setSelectedFixtureId] = useState('');
@@ -1140,6 +1160,12 @@ export function ControlDock({
     else openTab('console');
   }, [consoleOpenRequest, isOpen, activeTab, consolePopupRoot]);
 
+  useEffect(() => {
+    if (testsOpenRequest === lastTestsOpenRequestRef.current) return;
+    lastTestsOpenRequestRef.current = testsOpenRequest;
+    openTab('tests');
+  }, [testsOpenRequest]);
+
   const fetchLogFiles = async () => {
     if (!authToken) return;
     try {
@@ -1366,6 +1392,57 @@ export function ControlDock({
     setMockHttpHeaders(fixture.httpHeaders || '{}');
     setMockHttpBodyType(fixture.httpBodyType || 'application/json');
     setMockHttpBody(fixture.httpBody || '{}');
+  };
+
+  const saveRegressionTest = (event) => {
+    event.preventDefault();
+    if (!simResult || !activeTabId) return;
+    const test = {
+      id: `test_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: regressionTestName.trim() || `Test ${new Date().toLocaleDateString()}`,
+      graphId: activeTabId,
+      graphName: graphs.find((graph) => graph.id === activeTabId)?.name || 'Graph',
+      eventName: selectedEvent,
+      payload: createCurrentSimulationPayload(),
+      expected: regressionExpectation === 'sequence'
+        ? { kind: 'nodes', nodeIds: simResult.executedNodeIds || [] }
+        : { kind: 'outputs', outputs: (simResult.interceptedOutputs || []).map(({ type, payload, responseData }) => ({ type, payload: payload ?? responseData ?? null })) },
+      status: 'pending',
+      createdAt: new Date().toISOString()
+    };
+    const next = [test, ...regressionTests].slice(0, 100);
+    updateRegressionTests(next);
+    setRegressionTestName('');
+    setShowSaveRegressionTest(false);
+    setActiveTab('tests');
+  };
+
+  const runRegressionTests = async () => {
+    if (runningRegressionTests || !authToken || !networkOnline) return;
+    setRunningRegressionTests(true);
+    let next = [...regressionTests];
+    for (const test of next) {
+      const graph = graphLookup.get(test.graphId) || graphs.find((item) => item.id === test.graphId);
+      if (!graph) {
+        next = next.map((item) => item.id === test.id ? { ...item, status: 'fail', detail: 'Graph is unavailable' } : item);
+        updateRegressionTests([...next]);
+        continue;
+      }
+      try {
+        const response = await fetch(apiUrl('/api/mock/inject'), { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-arc-token': authToken }, body: JSON.stringify({ tabId: test.graphId, eventName: test.eventName, payload: test.payload, graph, graphs }) });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || 'Simulation failed');
+        const result = data.result;
+        const passed = test.expected.kind === 'sequence' || test.expected.kind === 'nodes'
+          ? sameExecutedNodes(result.executedNodeIds || [], test.expected.nodeIds || [])
+          : JSON.stringify((result.interceptedOutputs || []).map(({ type, payload, responseData }) => ({ type, payload: payload ?? responseData ?? null }))) === JSON.stringify(test.expected.outputs || []);
+        next = next.map((item) => item.id === test.id ? { ...item, status: passed ? 'pass' : 'fail', detail: passed ? 'Expected result matched' : 'The execution result changed', lastRunAt: new Date().toISOString() } : item);
+      } catch (error) {
+        next = next.map((item) => item.id === test.id ? { ...item, status: 'fail', detail: error.message || 'Simulation failed', lastRunAt: new Date().toISOString() } : item);
+      }
+      updateRegressionTests([...next]);
+    }
+    setRunningRegressionTests(false);
   };
 
   const reviewCommands = async () => {
@@ -1702,6 +1779,7 @@ export function ControlDock({
         <nav className="dock-tabs" aria-label="Control panels">
           <DockTab tabId="console" active={isOpen && activeTab === 'console'} onClick={() => consolePopupRoot ? closeConsolePopup() : openTab('console')} icon={Terminal} label="Console" count={logs.length} />
           <DockTab tabId="simulator" active={isOpen && activeTab === 'simulator'} onClick={() => openTab('simulator')} icon={Cpu} label="Simulate" />
+          <DockTab tabId="tests" active={isOpen && activeTab === 'tests'} onClick={() => openTab('tests')} icon={ShieldCheck} label="Tests" count={regressionTests.filter((item) => item.status === 'fail').length} />
           {debugMode && <DockTab tabId="debug" active={isOpen && activeTab === 'debug'} onClick={() => openTab('debug')} icon={Gauge} label="Debug" />}
           <DockTab tabId="hub" active={isOpen && activeTab === 'hub'} onClick={() => openTab('hub')} icon={Smile} label="App" />
         </nav>
@@ -1798,7 +1876,8 @@ export function ControlDock({
             {!!fixtures.length && selectedFixtureId && <button className="simulator-fixture-delete" onClick={() => { const next = fixtures.filter((fixture) => fixture.id !== selectedFixtureId); setFixtures(next); setSelectedFixtureId(''); writeAppStorage('arc_simulation_fixtures', JSON.stringify(next)); }}>Delete selected fixture</button>}
           </div>
           <div className="simulation-output">
-            <div className="panel-section-heading">Execution trace</div>
+            <div className="simulation-output-heading"><div className="panel-section-heading">Execution trace</div>{simResult && <button type="button" className="studio-button studio-button-sm regression-test-save-trigger" onClick={() => { setRegressionExpectation('sequence'); setShowSaveRegressionTest((value) => !value); }}>{showSaveRegressionTest ? 'Cancel' : 'Save as test'}</button>}</div>
+            {showSaveRegressionTest && <form className="regression-test-save-form" onSubmit={saveRegressionTest}><CharacterLimit value={regressionTestName} maxLength={60}><input className="studio-field" value={regressionTestName} onChange={(event) => setRegressionTestName(event.target.value)} maxLength={60} placeholder="Test name" aria-label="Regression test name" /></CharacterLimit><AnimatedDropdown value={regressionExpectation} onChange={setRegressionExpectation} options={[{ value: 'sequence', label: 'Match executed nodes' }, { value: 'outputs', label: 'Match final outputs' }]} ariaLabel="Expected test result" className="simulator-event-dropdown" /><button type="submit" className="studio-button studio-button-primary studio-button-sm">Save</button></form>}
             {debugRunId ? debugStep ? <>
               <div className="simulation-summary is-paused"><StepForward size={15} /><span>Paused · {debugStep.label}</span><small>{debugStep.status}</small></div>
               {debugStep.error && <div className="debug-step-error">{debugStep.error}</div>}
@@ -1821,6 +1900,13 @@ export function ControlDock({
               {(simResult.interceptedOutputs || []).length > 3 && <button type="button" className="simulation-show-more" onClick={() => setTraceOutputsExpanded((expanded) => !expanded)}>{traceOutputsExpanded ? <ChevronUp size={12} /> : <Plus size={12} />}{traceOutputsExpanded ? 'Show fewer outputs' : `Show ${simResult.interceptedOutputs.length - 3} more outputs`}</button>}
             </>}
           </div>
+        </div>}
+
+        {activeTab === 'tests' && <div className="bot-panel regression-tests-panel">
+          <div className="panel-section-heading regression-tests-heading"><span>Regression tests</span></div>
+          <div className="regression-test-toolbar"><span>{regressionTests.length} saved</span><button className="studio-button studio-button-primary studio-button-sm" onClick={runRegressionTests} disabled={runningRegressionTests || !networkOnline || !regressionTests.length}>{runningRegressionTests ? 'Running…' : 'Run tests'}</button></div>
+          {!networkOnline && <div className="studio-offline-banner"><AlertTriangle size={14} /><span>Connect to the workspace to run regression tests.</span></div>}
+          {!regressionTests.length ? <div className="regression-tests-empty">Run a simulation, then choose <strong>Save as test</strong>.</div> : <div className="regression-test-list">{regressionTests.map((test) => <article className="regression-test-row" key={test.id}><div><strong>{test.name}</strong><small>{test.graphName} · {test.eventName} · {test.expected.kind === 'sequence' || test.expected.kind === 'nodes' ? 'Executed nodes' : 'Final outputs'}</small>{test.detail && <small>{test.detail}</small>}</div><span className={`regression-test-status is-${test.status || 'pending'}`}>{test.status === 'pass' ? 'Passed' : test.status === 'fail' ? 'Failed' : 'Not run'}</span><button type="button" className="dock-icon-button" title="Delete test" aria-label={`Delete ${test.name}`} onClick={() => { const next = regressionTests.filter((item) => item.id !== test.id); updateRegressionTests(next); }}><Trash2 size={13} /></button></article>)}</div>}
         </div>}
 
         {activeTab === 'hub' && <div className="bot-panel">
@@ -1870,6 +1956,10 @@ export function ControlDock({
               {(botProfile?.intentSummary || []).filter((intent) => intent.required).map((intent) => <div className={`bot-intent-row ${intent.portalEnabled === false ? 'is-missing' : ''}`} key={intent.key} title={intent.privileged ? 'Privileged intent setting from the Discord Developer Portal' : 'Standard gateway intent'}><span>{intent.portalEnabled === false ? <CircleX size={12} /> : intent.portalEnabled === true ? <CircleCheck size={12} /> : <AlertTriangle size={12} />}{intent.label}</span><small>{intent.portalEnabled === false ? 'Disabled in Developer Portal' : intent.portalEnabled === true ? 'Enabled in Developer Portal' : intent.privileged ? 'Status unavailable' : 'Requested'}</small></div>)}
               {!(botProfile?.intentSummary || []).some((intent) => intent.required) && <span className="bot-intent-empty">Connect an app to inspect required intents.</span>}
             </div>
+            <section className="bot-overview-stat-card regression-test-summary" aria-label="Regression test results">
+              <div className="bot-overview-stat-heading"><ShieldCheck size={13} /><strong>Regression tests</strong></div>
+              <div className="bot-overview-stat-grid"><div><strong>{regressionTests.filter((item) => item.status === 'pass').length}</strong><span>Passing</span></div><div className={regressionTests.some((item) => item.status === 'fail') ? 'has-warnings' : ''}><strong>{regressionTests.filter((item) => item.status === 'fail').length}</strong><span>Failing</span></div><div><strong>{regressionTests.filter((item) => !item.status || item.status === 'pending').length}</strong><span>Not run</span></div></div>
+            </section>
             {botStatus === 'ONLINE' && <section className="gateway-metrics" aria-label="Gateway network metrics">
               <div className="gateway-metrics-heading"><Activity size={13} /><strong>Network</strong></div>
               <div className="gateway-metrics-values">
@@ -2122,7 +2212,8 @@ function defaultMockCustomId(eventName) {
 }
 
 function DockTab({ tabId, active, onClick, icon: Icon, label, count }) {
-  return <button data-dock-tab={tabId} className={`dock-tab ${active ? 'is-active' : ''}`} onClick={onClick}><Icon size={15} /><span>{label}</span>{count > 0 && <small>{count}</small>}</button>;
+  const visibleCount = Number(count) > 99 ? '99+' : count;
+  return <button data-dock-tab={tabId} className={`dock-tab ${active ? 'is-active' : ''}`} onClick={onClick}><Icon size={15} /><span>{label}</span>{count > 0 && <small className={tabId === 'tests' ? 'is-failing-count' : ''}>{visibleCount}</small>}</button>;
 }
 
 function formatTime(timestamp) {
