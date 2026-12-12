@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, BookmarkPlus, Check, Moon, Save, Sun, X } from 'lucide-react';
+import { ArrowLeft, BookmarkPlus, Check, Download, Moon, Save, Sun, Upload, X } from 'lucide-react';
 import { ModalNodeBuilder } from '../nodes/ModalNodeBuilder.jsx';
 import { Modal } from '../ui/Modal.jsx';
 import { Button } from '../ui/Button.jsx';
 import { notifyStudioSwitchCancelled, useStudioDiscardConfirmation, useStudioEscape, useStudioSwitchClose } from './useStudioEscape.js';
+import { createPortableAttachments, MAX_PORTABLE_ASSET_FILE_BYTES, referencedAttachmentNames, restorePortableAttachments, rewriteAttachmentReferences } from '../../core/portableAssetMedia.js';
+import { getAssetImportSummary } from '../../core/assetImportSummary.js';
+import { AssetImportConfirmation } from '../ui/AssetImportConfirmation.jsx';
 //
 function validateModal(modal) {
   const title = String(modal?.title || '').trim();
@@ -70,7 +73,11 @@ export function PopupModalStudioView({
   nodeName,
   theme = 'dark',
   modal,
+  mediaAssets = [],
+  onLoadMediaContent,
+  onUploadMedia,
   mode = 'node',
+  standaloneTab = false,
   assetName = '',
   onNameChange,
   onSaveAsset,
@@ -86,9 +93,24 @@ export function PopupModalStudioView({
   const initialDraft = useRef(JSON.stringify(modal));
   const [name, setName] = useState(assetName || modal?.title || 'Untitled modal');
   const [discardOpen, setDiscardOpen] = useState(false);
+  const [pendingAssetImport, setPendingAssetImport] = useState(null);
+  const editorScrollRef = React.useRef(null);
+  useEffect(() => {
+    const pane = editorScrollRef.current;
+    if (!pane) return undefined;
+    const onWheel = (event) => {
+      const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * pane.clientHeight : event.deltaY;
+      const next = Math.max(0, Math.min(pane.scrollHeight - pane.clientHeight, pane.scrollTop + delta));
+      if (next !== pane.scrollTop) { pane.scrollTop = next; event.preventDefault(); }
+      event.stopPropagation();
+    };
+    pane.addEventListener('wheel', onWheel, { passive: false });
+    return () => pane.removeEventListener('wheel', onWheel);
+  }, []);
   const [saveToLibraryOpen, setSaveToLibraryOpen] = useState(false);
   const [librarySaveName, setLibrarySaveName] = useState(modal?.title || 'Untitled modal');
   const [previewTheme, setPreviewTheme] = useState(theme === 'light' ? 'light' : 'dark');
+  const assetFileInputRef = useRef(null);
   const fields = Array.isArray(modal?.components) ? modal.components : [];
   const issue = validateModal(modal);
   const hasChanges = JSON.stringify(modal) !== initialDraft.current;
@@ -101,6 +123,64 @@ export function PopupModalStudioView({
   useStudioEscape(requestClose);
   useStudioSwitchClose('popup-modal', requestClose);
   useEffect(() => setPreviewTheme(theme === 'light' ? 'light' : 'dark'), [theme]);
+
+  const exportModal = async () => {
+    try {
+      const references = referencedAttachmentNames([modal]);
+      const attachments = await createPortableAttachments(references, [], mediaAssets, onLoadMediaContent);
+      const payload = { format: 'arc-popup-modal', version: 1, exportedAt: new Date().toISOString(), name, modal, attachments };
+      const serialized = JSON.stringify(payload, null, 2);
+      if (serialized.length > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error('This asset exceeds the 140 MiB export limit.');
+      const url = URL.createObjectURL(new Blob([serialized], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${String(name || 'modal').trim().replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '') || 'modal'}.asset.arc`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      window.__arc?.events?.emit?.('toast:notify', { title: 'Asset export failed', message: error.message || 'Could not package this modal.', type: 'error' });
+    }
+  };
+  const importModal = async (file) => {
+    try {
+      if (!String(file.name || '').toLowerCase().endsWith('.asset.arc')) throw new Error('Choose an ARC asset file ending in .asset.arc.');
+      if (file.size > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error('This asset exceeds the 140 MiB import limit.');
+      const payload = JSON.parse(await file.text());
+      if (payload?.format !== 'arc-popup-modal' || payload.version !== 1 || !payload.modal || typeof payload.modal !== 'object') throw new Error('This is not a supported ARC popup modal asset.');
+      if (payload.attachments !== undefined && !Array.isArray(payload.attachments)) throw new Error('This asset has an invalid attachment list.');
+      if ((payload.attachments || []).length > 10) throw new Error('This asset contains more than 10 uploaded files.');
+      setPendingAssetImport({ payload, summary: getAssetImportSummary(file, payload, 'modal') });
+    } catch (error) {
+      window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not read this modal asset.', type: 'error' });
+    }
+  };
+  const confirmModalImport = async () => {
+    const pending = pendingAssetImport;
+    if (!pending) return;
+    setPendingAssetImport(null);
+    try {
+      const { payload } = pending;
+      const restored = await restorePortableAttachments(payload.attachments || [], onUploadMedia);
+      onDraftChange?.(rewriteAttachmentReferences(payload.modal, restored.filenameMap));
+      if (typeof payload.name === 'string') { setName(payload.name); onNameChange?.(payload.name); }
+      if (restored.mediaUploadFailed) window.__arc?.events?.emit?.('toast:notify', { title: 'Modal imported', message: 'Modal loaded. Some files remain embedded in this draft because they could not be added to project media.', type: 'warning' });
+    } catch (error) {
+      window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not import this modal asset.', type: 'error' });
+    }
+  };
+  const handleAssetDragOver = (event) => {
+    if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  };
+  const handleAssetDrop = (event) => {
+    if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const file = Array.from(event.dataTransfer.files || []).find((item) => String(item.name || '').toLowerCase().endsWith('.asset.arc'));
+    if (file) importModal(file);
+    else window.__arc?.events?.emit?.('toast:notify', { title: 'Unsupported asset', message: 'Drop a supported .asset.arc file into the studio.', type: 'error' });
+  };
 
   useEffect(() => {
     if (assetName) setName(assetName);
@@ -124,9 +204,9 @@ export function PopupModalStudioView({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [issue, isAssetMode, modal, name, onApply, onSaveAsset]);
 
-  return <section className="popup-modal-studio" aria-label="Popup Modal Builder">
+  return <section className="popup-modal-studio" aria-label="Popup Modal Builder" onDragOverCapture={handleAssetDragOver} onDropCapture={handleAssetDrop}>
     <header className="popup-modal-studio-header">
-      <button type="button" className="embed-studio-back" onClick={requestClose} title="Return to node graph"><ArrowLeft size={15} /><span>Back to graph</span></button>
+      {!standaloneTab && <button type="button" className="embed-studio-back" onClick={requestClose} title="Return to node graph"><ArrowLeft size={15} /><span>Back to graph</span></button>}
       <div className="popup-modal-studio-title">
         <strong>Popup Modal Builder</strong>
         {isAssetMode ? (
@@ -151,8 +231,12 @@ export function PopupModalStudioView({
           </>
         )}
       </div>
+      <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importModal(file); event.target.value = ''; }} />
+      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+      <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Import popup modal asset" onClick={() => assetFileInputRef.current?.click()} title="Import a popup modal asset"><Upload size={16} /></button>
+      <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Export popup modal asset" onClick={exportModal} title="Export this popup modal"><Download size={16} /></button>
       {isAssetMode ? (
-        <button type="button" className="embed-studio-save" disabled={Boolean(issue)} onClick={() => onSaveAsset ? onSaveAsset(name, structuredClone(modal)) : onApply?.(structuredClone(modal))}><Save size={15} /><span>Save modal</span></button>
+        <button type="button" className="embed-studio-save" disabled={Boolean(issue)} onClick={() => onSaveAsset ? onSaveAsset(name, structuredClone(modal)) : onApply?.(structuredClone(modal))}><Save size={15} /><span>Save to library</span></button>
       ) : (
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           {onSaveAsset && (
@@ -173,24 +257,12 @@ export function PopupModalStudioView({
           <button type="button" className="embed-studio-save" disabled={Boolean(issue)} onClick={() => onApply?.(structuredClone(modal))}><Check size={15} /><span>Apply to node</span></button>
         </div>
       )}
+      </div>
     </header>
     <div className="popup-modal-studio-body">
       <div className="popup-modal-studio-editor">
         <div className="popup-modal-studio-section-heading"><div><strong>Modal configuration</strong><span>Set the form and its submitted field IDs.</span></div><span>{fields.length}/5 fields</span></div>
-        <div className="popup-modal-studio-editor-scroll" onWheel={(event) => {
-          const scrollPane = event.currentTarget;
-          const delta = event.deltaMode === 1
-            ? event.deltaY * 16
-            : event.deltaMode === 2
-              ? event.deltaY * scrollPane.clientHeight
-              : event.deltaY;
-          const nextScrollTop = Math.max(0, Math.min(scrollPane.scrollHeight - scrollPane.clientHeight, scrollPane.scrollTop + delta));
-          if (nextScrollTop !== scrollPane.scrollTop) {
-            scrollPane.scrollTop = nextScrollTop;
-            event.preventDefault();
-          }
-          event.stopPropagation();
-        }} tabIndex={0} aria-label="Popup modal configuration fields"><ModalNodeBuilder value={modal} graphVariables={graphVariables} templateValuePaths={templateValuePaths} onChange={onDraftChange} />{issue && <p className="popup-modal-studio-error" role="alert">{issue}</p>}</div>
+        <div ref={editorScrollRef} className="popup-modal-studio-editor-scroll" tabIndex={0} aria-label="Popup modal configuration fields"><ModalNodeBuilder value={modal} graphVariables={graphVariables} templateValuePaths={templateValuePaths} onChange={onDraftChange} />{issue && <p className="popup-modal-studio-error" role="alert">{issue}</p>}</div>
       </div>
       <aside className={`popup-modal-studio-preview ${previewTheme === 'light' ? 'is-discord-light' : ''}`} aria-label="Live modal preview">
         <div className="popup-modal-studio-preview-heading">
@@ -244,5 +316,10 @@ export function PopupModalStudioView({
         />
       </label>
     </Modal>
+    <AssetImportConfirmation
+      summary={pendingAssetImport?.summary}
+      onCancel={() => setPendingAssetImport(null)}
+      onConfirm={confirmModalImport}
+    />
   </section>;
 }
