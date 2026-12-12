@@ -362,7 +362,7 @@ export function MessageComponentsBuilder({
           const canAddMoreButtons = canAddComponent && !isSelectRow && row.components.length > 0 && row.components.length < 5;
 
           return (
-            <section className="component-action-row" key={row.id}>
+            <section className="component-action-row" key={row.id} data-component-row-id={row.id}>
               <header className="component-action-row-header">
                 <div className="component-action-row-meta">
                   <span className="component-row-badge">Row {rowIndex + 1}</span>
@@ -475,7 +475,7 @@ export function MessageComponentsBuilder({
 
                 if (SELECT_COMPONENT_TYPES[component.type]) {
                   return (
-                    <div className="component-inspector-card">
+                    <div className="component-inspector-card" data-component-id={component.id}>
                       <div className="component-inspector-header">
                         <strong>Edit Select Menu</strong>
                         <div className="component-inspector-actions">
@@ -514,7 +514,7 @@ export function MessageComponentsBuilder({
                           />
                         </label>
 
-                        <label className="component-field">
+                        <label className="component-field" data-component-field="customId">
                           <span>Custom ID</span>
                           <DiscordTextField templateAutocomplete graphVariables={graphVariables} templateValuePaths={templateValuePaths}
                             value={component.customId}
@@ -539,7 +539,7 @@ export function MessageComponentsBuilder({
                       </div>
 
                       {component.type === 'string_select' && (
-                        <div className="component-option-list">
+                        <div className="component-option-list" data-component-field="options">
                           <div className="component-option-heading">
                             <span>Options ({component.options?.length || 0}/25)</span>
                             <button
@@ -610,7 +610,7 @@ export function MessageComponentsBuilder({
                       )}
 
                       <div className="component-select-limits">
-                        <label>
+                        <label data-component-field="minValues">
                           <span>Min selections</span>
                           <input
                             type="number"
@@ -620,7 +620,7 @@ export function MessageComponentsBuilder({
                             onChange={(event) => patchComponent(row.id, component.id, { minValues: Math.max(0, Number(event.target.value)) })}
                           />
                         </label>
-                        <label>
+                        <label data-component-field="maxValues">
                           <span>Max selections</span>
                           <input
                             type="number"
@@ -636,7 +636,7 @@ export function MessageComponentsBuilder({
                 }
 //
                 return (
-                  <div className="component-inspector-card">
+                  <div className="component-inspector-card" data-component-id={component.id}>
                     <div className="component-inspector-header">
                       <div className="component-inspector-title">
                         <strong>Edit Button {componentIndex + 1}</strong>
@@ -698,7 +698,7 @@ export function MessageComponentsBuilder({
                     </div>
 
                     <div className="component-inspector-grid">
-                      <label className="component-field">
+                      <label className="component-field" data-component-field="label">
                         <span>Button Label</span>
                         <DiscordTextField templateAutocomplete graphVariables={graphVariables} templateValuePaths={templateValuePaths}
                           value={component.label}
@@ -720,7 +720,7 @@ export function MessageComponentsBuilder({
                       </label>
 
                       {component.style === 'link' ? (
-                        <label className="component-field full-width">
+                        <label className="component-field full-width" data-component-field="url">
                           <span>Link URL</span>
                           <DiscordTextField templateAutocomplete graphVariables={graphVariables} templateValuePaths={templateValuePaths}
                             type="url"
@@ -731,7 +731,7 @@ export function MessageComponentsBuilder({
                           />
                         </label>
                       ) : (
-                        <label className="component-field full-width">
+                        <label className="component-field full-width" data-component-field="customId">
                           <span>Custom ID</span>
                           <DiscordTextField templateAutocomplete graphVariables={graphVariables} templateValuePaths={templateValuePaths}
                             value={component.customId}
