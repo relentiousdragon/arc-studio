@@ -2433,6 +2433,7 @@ export function App() {
     setSlashCommandStudioState(next);
   }, []);
   const [modalStudio, setModalStudio] = useState(null);
+  const modalStudioBaseRef = useRef(new Map());
   const [studioWorkspaceTab, setStudioWorkspaceTab] = useState(null);
   const [studioWorkspaceTabs, setStudioWorkspaceTabs] = useState([]);
   const [activeStudioTabId, setActiveStudioTabId] = useState(null);
@@ -2940,14 +2941,15 @@ export function App() {
   }, [graphValidationReportsList]);
   const isStandaloneStudioTabActive = Boolean(studioWorkspaceTab && activeStudioTabId === studioWorkspaceTab.id);
   useEffect(() => {
-    const candidates = [embedStudio, modalStudio, discordTextStudio].filter((studio) => studio?.standaloneTab && studio.collabId);
-    for (const studio of candidates) {
+    const candidates = [
+      ['embedStudio', embedStudio],
+      ['modalStudio', modalStudio],
+      ['discordTextStudio', discordTextStudio]
+    ];
+    for (const [key, studio] of candidates) {
+      if (!studio?.standaloneTab || !studio.collabId) continue;
       const current = studioDraftsRef.current.get(studio.collabId) || {};
-      studioDraftsRef.current.set(studio.collabId, {
-        embedStudio: studio.kind === 'popup-modal' || studio.kind === 'text' ? current.embedStudio || null : studio,
-        modalStudio: studio.kind === 'popup-modal' ? studio : current.modalStudio || null,
-        discordTextStudio: studio.kind === 'text' ? studio : current.discordTextStudio || null
-      });
+      studioDraftsRef.current.set(studio.collabId, { ...current, [key]: studio });
     }
   }, [embedStudio, modalStudio, discordTextStudio]);
   const embedStudioOpenForActiveGraph = Boolean(embedStudio && embedStudio.projectId === activeProjectId && (embedStudio.standaloneTab ? isStandaloneStudioTabActive : embedStudio.graphId === activeTabId));
@@ -3178,7 +3180,8 @@ export function App() {
     }
   }, [activeTabId, anyStudioOpenForActiveGraph, projects, savedGraphs, tabs]);
   const activeCollabStudio = discordTextStudioOpenForActiveGraph ? { id: discordTextStudio.collabId, type: 'text', label: discordTextStudio.label || 'Text editor' }
-    : embedStudioOpenForActiveGraph ? { id: embedStudio.collabId, type: 'embed', label: 'Embed Studio' }
+    : modalStudioOpenForActiveGraph ? { id: modalStudio.collabId, type: 'popup-modal', label: modalStudio.name || 'Popup Modal Studio' }
+      : embedStudioOpenForActiveGraph ? { id: embedStudio.collabId, type: 'embed', label: 'Embed Studio' }
       : slashCommandStudioOpenForActiveGraph ? { id: slashCommandStudio.collabId, type: 'arguments', label: 'Command arguments' } : null;
   const studioCollaborators = activeCollabStudio ? remoteCollaborationActions.filter((peer) => peer.action?.studioId === activeCollabStudio.id) : [];
   const textStudioCursors = studioCollaborators.filter((peer) => peer.action?.kind === 'studio-cursor' || peer.action?.kind === 'studio-draft').map((peer) => ({ username: peer.username, color: peer.color, caret: peer.action.kind === 'studio-cursor' ? peer.action.caret : peer.action.draft?.caret ?? 0 }));
@@ -4984,12 +4987,38 @@ export function App() {
             if (action.action?.kind === 'studio-draft') {
               if (action.action.studioType === 'embed') {
                 setEmbedStudio((current) => {
-                  if (current?.collabId !== action.action.studioId) return current;
-                  const localDraft = { name: current.name, content: current.content || '', blocks: current.blocks || [], components: current.components || [], componentsV2Layout: current.componentsV2Layout || [], componentsV2Enabled: Boolean(current.componentsV2Enabled), attachments: collaborativeAttachments(current.attachments || []) };
-                  const baseDraft = collaborativeEmbedBaseRef.current.get(current.collabId) || localDraft;
+                  const collabId = action.action.studioId;
+                  const cached = studioDraftsRef.current.get(collabId)?.embedStudio;
+                  if (current?.collabId !== collabId && !cached) return current;
+                  const source = current?.collabId === collabId ? current : cached;
+                  const localDraft = { name: source.name, content: source.content || '', blocks: source.blocks || [], components: source.components || [], componentsV2Layout: source.componentsV2Layout || [], componentsV2Enabled: Boolean(source.componentsV2Enabled), attachments: collaborativeAttachments(source.attachments || []) };
+                  const baseDraft = collaborativeEmbedBaseRef.current.get(collabId) || localDraft;
                   const merged = mergeCollaborativeValue(baseDraft, localDraft, action.action.draft);
-                  collaborativeEmbedBaseRef.current.set(current.collabId, action.action.draft);
-                  return { ...current, ...merged, attachments: mergeCollaborativeAttachments(current.attachments || [], action.action.draft.attachments || []), isDirty: true };
+                  collaborativeEmbedBaseRef.current.set(collabId, action.action.draft);
+                  const next = { ...source, ...merged, attachments: mergeCollaborativeAttachments(source.attachments || [], action.action.draft.attachments || []), isDirty: true };
+                  if (current?.collabId !== collabId) {
+                    studioDraftsRef.current.set(collabId, { ...(studioDraftsRef.current.get(collabId) || {}), embedStudio: next });
+                    return current;
+                  }
+                  return next;
+                });
+              } else if (action.action.studioType === 'popup-modal') {
+                const collabId = action.action.studioId;
+                const remoteDraft = action.action.draft;
+                setModalStudio((current) => {
+                  const cached = studioDraftsRef.current.get(collabId)?.modalStudio;
+                  if (current?.collabId !== collabId && !cached) return current;
+                  const source = current?.collabId === collabId ? current : cached;
+                  const localDraft = { name: source.name || '', modal: source.modal || {} };
+                  const baseDraft = modalStudioBaseRef.current.get(collabId) || localDraft;
+                  const merged = mergeCollaborativeValue(baseDraft, localDraft, remoteDraft);
+                  modalStudioBaseRef.current.set(collabId, remoteDraft);
+                  const next = { ...source, ...merged };
+                  if (current?.collabId !== collabId) {
+                    studioDraftsRef.current.set(collabId, { ...(studioDraftsRef.current.get(collabId) || {}), modalStudio: next });
+                    return current;
+                  }
+                  return next;
                 });
               } else if (action.action.studioType === 'arguments') {
                 const collabId = action.action.studioId;
@@ -5012,6 +5041,8 @@ export function App() {
                 if (mergedText !== remoteText) {
                   sendCollaborationAction({ kind: 'studio-draft', studioId: collabId, studioType: 'text', draft: { text: mergedText, caret: previous.caret } });
                 }
+                const cachedText = studioDraftsRef.current.get(collabId)?.discordTextStudio;
+                if (cachedText) studioDraftsRef.current.set(collabId, { ...(studioDraftsRef.current.get(collabId) || {}), discordTextStudio: { ...cachedText, sharedDraft: mergedText, localDraft: mergedText } });
                 setDiscordTextStudio((current) => current?.collabId === collabId ? { ...current, sharedDraft: mergedText, localDraft: mergedText } : current);
               }
             }
@@ -7246,17 +7277,27 @@ export function App() {
     const studio = {
       projectId: activeProjectId,
       graphId: activeGraph.id,
+      collabId: `modal:${activeProjectId}:${activeGraph.id}:node:${node.id}`,
       nodeId: node.id,
       route: { kind: 'popup-modal', nodeId: node.id },
       nodeName: node.label || BuiltInNodeDefinitions.find((item) => item.type === node.type)?.label || 'Show Popup Modal',
       modal: structuredClone(node.data?.modal || createDefaultModal())
     };
+    modalStudioBaseRef.current.set(studio.collabId, { name: studio.nodeName || '', modal: structuredClone(studio.modal) });
     requestStudioOpen('popup-modal', () => setModalStudio(studio));
   }, [activeGraph, activeProjectId, requestStudioOpen]);
 
   const updateModalStudioDraft = useCallback((modal) => {
-    setModalStudio((current) => current ? { ...current, modal } : current);
-  }, []);
+    setModalStudio((current) => {
+      if (!current) return current;
+      const next = { ...current, modal };
+      const draft = { name: next.name || '', modal: next.modal || {} };
+      if (current.collabId) {
+        sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft });
+      }
+      return next;
+    });
+  }, [sendCollaborationAction]);
 
   const applyModalStudio = useCallback((modal) => {
     if (!modalStudio) return;
@@ -7569,6 +7610,7 @@ export function App() {
       name: asset.name || 'Untitled modal',
       modal: structuredClone(asset.modal || createDefaultModal())
     };
+    modalStudioBaseRef.current.set(studio.collabId, { name: studio.name, modal: structuredClone(studio.modal) });
     openStudioInWorkspaceTab('popup-modal', { id: studio.collabId, kind: 'popup-modal', label: studio.name, route: studio.route }, () => setModalStudio(studio));
   }, [activeProjectId, activeTabId, openStudioInWorkspaceTab]);
 
@@ -7586,6 +7628,7 @@ export function App() {
       name: 'Untitled modal',
       modal: createDefaultModal()
     };
+    modalStudioBaseRef.current.set(studio.collabId, { name: studio.name, modal: structuredClone(studio.modal) });
     openStudioInWorkspaceTab('popup-modal', { id: studio.collabId, kind: 'popup-modal', label: studio.name, route: studio.route }, () => setModalStudio(studio));
   }, [activeProjectId, activeTabId, openStudioInWorkspaceTab]);
 
@@ -10281,7 +10324,7 @@ export function App() {
             mode={modalStudio.mode || 'node'}
             standaloneTab={Boolean(modalStudio.standaloneTab)}
             assetName={modalStudio.name || ''}
-            onNameChange={(name) => { setModalStudio((current) => current ? { ...current, name } : current); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
+            onNameChange={(name) => { setModalStudio((current) => { if (!current) return current; const next = { ...current, name }; const draft = { name, modal: next.modal || {} }; if (current.collabId) sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft }); return next; }); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
             onSaveAsset={persistModalAsset}
             graphName={activeGraph?.name || 'Untitled graph'}
             nodeName={modalStudio.nodeName}
