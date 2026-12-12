@@ -391,7 +391,7 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
   const activityWebhookDispatcher = new ActivityWebhookDispatcher(activityWebhookStore, (entryId, status, entry) => activityStores.get(entry?.details?.projectId)?.updateWebhookStatus(entryId, status));
   const resetPasswordAttempts = new Map();
   const releaseNotesCache = new Map();
-  const recordTeamActivity = (req, action, summary, details, actorUser = req.user) => {
+  const recordTeamActivity = (req, action, summary, details, actorUser = req.user, { notifyWebhook = true } = {}) => {
     if (serverConfig.desktopMode || (userStore.listUsers().length < 2 && !activityWebhookStore.isEnabled())) return;
     try {
       let projectManager = managerForUser(actorUser) || botManager;
@@ -404,7 +404,7 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
       const activityStore = activityStoreForProject(projectManager);
       const actor = { ...actorUser, avatar: activityAvatarUrl(req, actorUser, serverConfig.sessionSecret) };
       const entry = activityStore.record(actor, action, summary, { ...(details || {}), projectId, projectName: details?.projectName || projectName });
-      activityWebhookDispatcher.enqueue(entry, ACTIVITY_WEBHOOK_AVATAR_URL);
+      if (notifyWebhook) activityWebhookDispatcher.enqueue(entry, ACTIVITY_WEBHOOK_AVATAR_URL);
     }
     catch (error) { logger.log('ERROR', `Could not record team activity: ${error.message}`); }
   };
@@ -2043,7 +2043,7 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
         automatic,
         retentionHours: req.body?.retentionHours
       });
-      recordTeamActivity(req, 'graph.snapshot', `Saved snapshot “${snapshot.name}”`, { graphId: req.params.tabId, snapshotId: snapshot.id, snapshotName: snapshot.name });
+      recordTeamActivity(req, 'graph.snapshot', `Saved snapshot “${snapshot.name}”`, { graphId: req.params.tabId, snapshotId: snapshot.id, snapshotName: snapshot.name }, req.user, { notifyWebhook: !automatic });
       res.json({ success: true, snapshot, ...botManager.getGraphLibrary() });
     } catch (error) {
       res.status(400).json({ error: error.message });
