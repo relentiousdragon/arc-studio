@@ -370,6 +370,8 @@ function PropertySuggestInput({ value, onChange, placeholder, ariaLabel, suggest
   const [selectedIndex, setSelectedIndex] = React.useState(0);
   const containerRef = React.useRef(null);
   const inputRef = React.useRef(null);
+  const draftValueSetterRef = React.useRef(null);
+  const suppressFocusOpenRef = React.useRef(false);
   const suggestId = React.useId();
   const openFallbackTextStudio = React.useContext(NodeFallbackTextStudioContext);
 
@@ -389,9 +391,14 @@ function PropertySuggestInput({ value, onChange, placeholder, ariaLabel, suggest
   }, [suggestions, query, onResolveDynamic]);
 
   const selectItem = (item) => {
-    onChange(item.key);
+    const nextValue = String(item.key);
+    onChange(nextValue);
+    draftValueSetterRef.current?.(nextValue);
     setOpen(false);
-    inputRef.current?.focus();
+    if (inputRef.current && document.activeElement !== inputRef.current) {
+      suppressFocusOpenRef.current = true;
+      inputRef.current.focus({ preventScroll: true });
+    }
   };
 
   const openSuggestions = () => {
@@ -463,7 +470,13 @@ function PropertySuggestInput({ value, onChange, placeholder, ariaLabel, suggest
           onChange(e.target.value);
           openSuggestions();
         }}
-        onFocus={openSuggestions}
+        onFocus={() => {
+          if (suppressFocusOpenRef.current) {
+            suppressFocusOpenRef.current = false;
+            return;
+          }
+          openSuggestions();
+        }}
         onBlur={(e) => {
           if (!containerRef.current?.contains(e.relatedTarget)) {
             setOpen(false);
@@ -485,6 +498,7 @@ function PropertySuggestInput({ value, onChange, placeholder, ariaLabel, suggest
     showCharacterCount
     longTextEditor={openFallbackTextStudio ? { label: ariaLabel, rows: 14 } : null}
     onOpenTextEditor={openTextStudio}
+    onDraftValueChangeRef={draftValueSetterRef}
   />;
 
   return (
@@ -493,21 +507,22 @@ function PropertySuggestInput({ value, onChange, placeholder, ariaLabel, suggest
       {open && filtered.length > 0 && (
         <div className="property-suggest-menu" role="listbox" aria-label={`${ariaLabel} suggestions`} onPointerDown={(e) => e.stopPropagation()}>
           {filtered.map((item, idx) => (
-            <div
+            <button
+              type="button"
               key={`${item.key}-${idx}`}
               className={`property-suggest-item${idx === selectedIndex ? ' is-selected' : ''}`}
               role="option"
               aria-selected={idx === selectedIndex}
-              onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
+              onPointerDown={(event) => event.stopPropagation()}
               onMouseEnter={() => setSelectedIndex(idx)}
-              onClick={() => selectItem(item)}
+              onClick={(event) => { event.preventDefault(); event.stopPropagation(); selectItem(item); }}
             >
               <div className="property-suggest-row">
                 <span className="property-suggest-name">{item.key}</span>
                 {item.label && <span className="property-suggest-label">{item.label}</span>}
               </div>
               {item.desc && <span className="property-suggest-desc">{item.desc}</span>}
-            </div>
+            </button>
           ))}
         </div>
       )}
@@ -2132,7 +2147,7 @@ function FallbackField({ label, children, keepVisible = false }) {
   return <label className="node-config-fallback"><span>{label}</span><DraftedTextField field={multilineField} showCharacterLimit={Boolean(children.props.maxLength)} showCharacterCount={children.props.maxLength == null} longTextEditor={longTextEditor} onOpenTextEditor={onOpenTextEditor} /></label>;
 }
 
-function DraftedTextField({ field, showCharacterLimit = false, showCharacterCount = false, longTextEditor = null, onOpenTextEditor: onOpenTextEditorProp }) {
+function DraftedTextField({ field, showCharacterLimit = false, showCharacterCount = false, longTextEditor = null, onOpenTextEditor: onOpenTextEditorProp, onDraftValueChangeRef }) {
   const externalValue = String(field.props.value ?? '');
   const [draft, setDraft] = React.useState(externalValue);
   const [focused, setFocused] = React.useState(false);
@@ -2150,6 +2165,12 @@ function DraftedTextField({ field, showCharacterLimit = false, showCharacterCoun
       onChangeRef.current?.({ target: { value }, currentTarget: { value } });
     });
   }
+  if (onDraftValueChangeRef) onDraftValueChangeRef.current = (value) => {
+    writerRef.current.cancel();
+    const nextValue = String(value ?? '');
+    draftRef.current = nextValue;
+    setDraft(nextValue);
+  };
 
   React.useEffect(() => {
     if (focused) return;
