@@ -2576,13 +2576,17 @@ fn build_menu<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, surface: &str) ->
     let in_editor = surface == "workspace";
     let new_graph = MenuItemBuilder::with_id("file.new-graph", "New Graph").accelerator("CmdOrCtrl+T").enabled(in_editor).build(handle)?;
     let new_blank_graph = MenuItemBuilder::with_id("file.new-blank-graph", "New Blank Graph").accelerator("CmdOrCtrl+Shift+T").enabled(in_editor).build(handle)?;
+    let new_embed_asset = MenuItemBuilder::with_id("file.new-embed-asset", "New Embed Asset…").enabled(in_editor).build(handle)?;
+    let new_components_asset = MenuItemBuilder::with_id("file.new-components-asset", "New Components V2 Asset…").enabled(in_editor).build(handle)?;
+    let new_modal_asset = MenuItemBuilder::with_id("file.new-modal-asset", "New Popup Modal Asset…").enabled(in_editor).build(handle)?;
     let open_graph = MenuItemBuilder::with_id("file.open-graph", "Open Graph File…").accelerator("CmdOrCtrl+O").build(handle)?;
     let open_project = MenuItemBuilder::with_id("file.open-project", "Import Project File…").build(handle)?;
     let save_graph = MenuItemBuilder::with_id("file.save-graph", "Save Graph").accelerator("CmdOrCtrl+S").enabled(in_editor).build(handle)?;
     let export_graph = MenuItemBuilder::with_id("file.export-graph", "Export Graph…").enabled(in_editor).build(handle)?;
     let export_project = MenuItemBuilder::with_id("file.export-project", "Export Project…").enabled(in_editor).build(handle)?;
     let file_menu = SubmenuBuilder::new(handle, "File")
-        .item(&new_graph).item(&new_blank_graph).separator().item(&open_graph).item(&open_project)
+        .item(&new_graph).item(&new_blank_graph).separator().item(&new_embed_asset).item(&new_components_asset).item(&new_modal_asset)
+        .separator().item(&open_graph).item(&open_project)
         .separator().item(&save_graph).item(&export_graph).item(&export_project).build()?;
 
     let undo = MenuItemBuilder::with_id("edit.undo", "Undo").accelerator("CmdOrCtrl+Z").enabled(in_editor).build(handle)?;
@@ -2599,9 +2603,10 @@ fn build_menu<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, surface: &str) ->
     let devtools_accelerator = if cfg!(target_os = "macos") { "CmdOrCtrl+Alt+I" } else { "CmdOrCtrl+Shift+I" };
     let devtools = MenuItemBuilder::with_id("view.devtools", "Toggle DevTools").accelerator(devtools_accelerator).build(handle)?;
     let console = MenuItemBuilder::with_id("view.console", "Open Console").accelerator("CmdOrCtrl+Shift+J").build(handle)?;
+    let tests = MenuItemBuilder::with_id("view.tests", "Regression Tests").enabled(in_editor).build(handle)?;
     let settings = MenuItemBuilder::with_id("view.settings", "Editor Settings…").build(handle)?;
     let view_menu = SubmenuBuilder::new(handle, "View")
-        .fullscreen().item(&devtools).separator().item(&library).item(&console).separator().item(&settings).build()?;
+        .fullscreen().item(&devtools).separator().item(&library).item(&console).item(&tests).separator().item(&settings).build()?;
 
     let minimize = PredefinedMenuItem::minimize(handle, None)?;
     let maximize = PredefinedMenuItem::maximize(handle, None)?;
