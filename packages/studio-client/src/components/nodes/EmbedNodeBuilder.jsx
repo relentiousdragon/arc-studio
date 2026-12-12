@@ -171,9 +171,10 @@ export function EmbedNodeBuilder({
   const blocks = getEmbedBlocks(data);
   const timestampBlock = blocks.find((block) => block.type === 'timestamp');
   const footerBlock = blocks.find((block) => block.type === 'footer');
-  const visibleBlocks = blocks.filter((block) => block.type !== 'color' && (!footerBlock || block.type !== 'timestamp') && (!focusOnly || block.id === focusedBlockId || (block.type === 'footer' && focusedBlockId === timestampBlock?.id)));
+  const focusedBlock = blocks.find((block) => block.id === focusedBlockId);
+  const visibleBlocks = blocks.filter((block) => block.type !== 'color' && (!footerBlock || block.type !== 'timestamp') && (!focusOnly || block.id === focusedBlockId || (mode === 'studio' && focusedBlock?.type === 'field' && block.type === 'field') || (block.type === 'footer' && focusedBlockId === timestampBlock?.id)));
   const [dropTarget, setDropTarget] = useState(null);
-  const [collapsedBlockIds, setCollapsedBlockIds] = useState(() => mode === 'studio' ? new Set(blocks.map((block) => block.id)) : new Set());
+  const [collapsedBlockIds, setCollapsedBlockIds] = useState(() => new Set());
   const [recentColors, setRecentColors] = useState(() => {
     try {
       const validColors = (value) => Array.isArray(value) ? value.filter((color) => /^#[\da-f]{6}$/i.test(color)).map((color) => color.toUpperCase()) : [];
@@ -259,6 +260,12 @@ export function EmbedNodeBuilder({
   const patchBlock = (id, patch) => onChange?.(blocks.map((block) => block.id === id ? { ...block, ...patch } : block));
   const removeBlock = (id) => {
     const removed = blocks.find((block) => block.id === id);
+    if (mode === 'studio' && removed?.type === 'field') {
+      const remainingFields = blocks.filter((block) => block.type === 'field' && block.id !== id);
+      const fieldIndex = blocks.filter((block) => block.type === 'field').findIndex((block) => block.id === id);
+      const nextFocusedField = remainingFields[Math.max(0, Math.min(fieldIndex - 1, remainingFields.length - 1))];
+      onFocusBlock?.(nextFocusedField?.id || null);
+    }
     onChange?.(blocks.filter((block) => block.id !== id && !(removed?.type === 'footer' && block.type === 'timestamp')));
   };
 
@@ -267,6 +274,15 @@ export function EmbedNodeBuilder({
     if (target < 0 || target >= blocks.length) return;
     const next = [...blocks];
     [next[index], next[target]] = [next[target], next[index]];
+    onChange?.(next);
+  };
+  const moveField = (id, offset) => {
+    const fieldIndexes = blocks.map((block, index) => block.type === 'field' ? index : -1).filter((index) => index >= 0);
+    const currentFieldIndex = fieldIndexes.indexOf(blocks.findIndex((block) => block.id === id));
+    const targetIndex = fieldIndexes[currentFieldIndex + offset];
+    if (currentFieldIndex < 0 || targetIndex === undefined) return;
+    const next = [...blocks];
+    [next[fieldIndexes[currentFieldIndex]], next[targetIndex]] = [next[targetIndex], next[fieldIndexes[currentFieldIndex]]];
     onChange?.(next);
   };
 
@@ -343,9 +359,9 @@ export function EmbedNodeBuilder({
     const attachmentKind = url && (['image', 'thumbnail'].includes(block.type) || (['author', 'footer'].includes(block.type) && key === 'icon')) ? 'image' : '';
     const openTextEditor = (value) => onOpenTextStudio?.(label, value, maxLength, (next) => patchBlock(block.id, { [key]: next }), { blockId: block.id, blockKey: key });
     return (
-      <label className={`embed-block-field ${message ? 'has-error' : ''}`}>
+      <label className={`embed-block-field ${message ? 'has-error' : ''}`} data-embed-field={key}>
         <div className="embed-field-label-row">
-          <span>{label}</span>
+          <span className={message ? 'has-error' : ''}>{label}</span>
           <span className={`embed-field-char-count ${String(block[key] || '').length > maxLength ? 'is-over-limit' : ''}`}>{String(block[key] || '').length} / {maxLength}</span>
         </div>
         {String(block[key] || '').length > LONG_TEXT_THRESHOLD ? (
@@ -718,13 +734,11 @@ export function EmbedNodeBuilder({
             >
               <header
                 className="embed-subnode-header"
-                onClick={() => toggleCollapse(block.id)}
-                title={isCollapsed ? 'Click to expand block' : 'Click to collapse block'}
+                onClick={() => { if (mode !== 'studio') toggleCollapse(block.id); }}
+                title={mode === 'studio' ? undefined : isCollapsed ? 'Click to expand block' : 'Click to collapse block'}
               >
                 <div className="embed-subnode-title">
-                  <span className="embed-subnode-chevron">
-                    {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                  </span>
+                  {mode !== 'studio' && <span className="embed-subnode-chevron">{isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</span>}
                   <Icon size={14} className="embed-subnode-icon" />
                   <strong>
                     {descriptor?.label || 'Block'}
@@ -733,22 +747,22 @@ export function EmbedNodeBuilder({
                 </div>
 
                 <div className="embed-subnode-actions" onClick={(e) => e.stopPropagation()}>
-                  <button
+                  {mode !== 'studio' || block.type === 'field' ? <><button
                     type="button"
-                    disabled={index === 0}
+                    disabled={block.type === 'field' ? blocks.filter((item) => item.type === 'field').indexOf(block) === 0 : index === 0}
                     title="Move up"
-                    onClick={() => moveBlock(index, -1)}
+                    onClick={() => block.type === 'field' ? moveField(block.id, -1) : moveBlock(index, -1)}
                   >
                     <ArrowUp size={12} />
                   </button>
                   <button
                     type="button"
-                    disabled={index === blocks.length - 1}
+                    disabled={block.type === 'field' ? blocks.filter((item) => item.type === 'field').indexOf(block) === blocks.filter((item) => item.type === 'field').length - 1 : index === blocks.length - 1}
                     title="Move down"
-                    onClick={() => moveBlock(index, 1)}
+                    onClick={() => block.type === 'field' ? moveField(block.id, 1) : moveBlock(index, 1)}
                   >
                     <ArrowDown size={12} />
-                  </button>
+                  </button></> : null}
                   <button
                     type="button"
                     disabled={hasConnectedWire}
