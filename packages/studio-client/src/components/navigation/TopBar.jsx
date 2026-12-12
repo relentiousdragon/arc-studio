@@ -27,9 +27,9 @@ function getCollaboratorColor(userId) {
   return COLLABORATOR_COLORS[(hash >>> 0) % COLLABORATOR_COLORS.length];
 }
 export function TopBar({
-  tabs = [], loadingGraphIds = [], isWorkspaceLoading = false, graphTabStatuses = new Map(), projectCollaborators = [], activeTabId, saveFeedbackGraphId, hideGraphSave = false, botStatus = 'DISCONNECTED', botProfile, currentUser, graphTemplates = [], defaultGraphId = 'tab_slash_help',
+  tabs = [], loadingGraphIds = [], isWorkspaceLoading = false, graphTabStatuses = new Map(), projectCollaborators = [], activeTabId, studioTab = null, studioTabs = null, activeStudioTabId = null, saveFeedbackGraphId, hideGraphSave = false, botStatus = 'DISCONNECTED', botProfile, currentUser, graphTemplates = [], defaultGraphId = 'tab_slash_help',
   desktopMode = false, localWorkspace = false, workspaceLabel = '', activeProjectId = '', activeProjectName = '', uploadProgress = null, shortcutPlatform = 'windows', shortcuts = {}, canManageTeam = false,
-  isLocked = false, onToggleLock, onSelectTab, onFollowCollaborator,
+  isLocked = false, onToggleLock, onSelectTab, onSelectStudioTab, onCloseStudioTab, onFollowCollaborator,
   onAddTab, onAddBlankGraph, onAddFunctionGraph, onNewEmbed, onUseTemplate, onCloseTab, onSaveGraph, onRenameGraph, onDuplicateGraph, onSetDefault, onOpenSettings, onOpenUsers, onLogout,
   onOpenBotSettings, onStartBot, onStopBot, onUndo, onRedo, canUndo = false, canRedo = false, onValidate, validationStatus = 'warning', validationErrors = 0, validationWarnings = 0, onSwitchWorkspace, networkOnline = true, appUpdate = null, downloadedUpdateReady = null, updateInstalling = false, serverUpdateAvailable = false, onOpenStudioUpdate
 }) {
@@ -38,6 +38,7 @@ export function TopBar({
   const [brandExpanded, setBrandExpanded] = useState(true);
   const tabMenuRef = useRef(null);
   const newGraphMenuRef = useRef(null);
+  const graphTabsRef = useRef(null);
   const startupTabFocusRef = useRef(true);
   const uiScale = getArcUiScale();
   const shortcutModifier = shortcutPlatform === 'macos' ? '⌘' : 'Ctrl';
@@ -88,6 +89,19 @@ export function TopBar({
   }, [activeProjectId, workspaceLabel]);
 
   useEffect(() => {
+    const tabsElement = graphTabsRef.current;
+    if (!tabsElement) return undefined;
+    const onWheel = (event) => {
+      if (!desktopMode || event.ctrlKey || event.deltaX || !event.deltaY) return;
+      if (tabsElement.scrollWidth <= tabsElement.clientWidth) return;
+      event.preventDefault();
+      tabsElement.scrollLeft += event.deltaY;
+    };
+    tabsElement.addEventListener('wheel', onWheel, { passive: false });
+    return () => tabsElement.removeEventListener('wheel', onWheel);
+  }, [desktopMode, tabs.length]);
+
+  useEffect(() => {
     if (!tabMenu && !newGraphMenu) return undefined;
     const close = (event) => {
       if (event.type === 'pointerdown' && event.target instanceof Node && tabMenuRef.current?.contains(event.target)) return;
@@ -121,16 +135,10 @@ export function TopBar({
         {workspaceLabel && <span className="desktop-workspace-label">{workspaceLabel}</span>}
       </div>}
 
-      <div className={`graph-tabs${desktopMode ? ' is-desktop' : ''}`} role="tablist" aria-label="Graphs" onWheel={(event) => {
-        if (!desktopMode || event.ctrlKey || event.deltaX || !event.deltaY) return;
-        const tabsElement = event.currentTarget;
-        if (tabsElement.scrollWidth <= tabsElement.clientWidth) return;
-        event.preventDefault();
-        tabsElement.scrollLeft += event.deltaY;
-      }}>
+      <div ref={graphTabsRef} className={`graph-tabs${desktopMode ? ' is-desktop' : ''}`} role="tablist" aria-label="Graphs">
         {!tabs.length && isWorkspaceLoading && <div className="graph-tab is-active is-loading" role="presentation"><button className="graph-tab-select" role="tab" aria-selected="true" aria-busy="true" disabled><LoaderCircle className="graph-tab-loading-icon" size={13} /><span className="graph-tab-name">Loading graph…</span></button></div>}
         {tabs.map((tab) => {
-          const active = tab.id === activeTabId;
+          const active = !activeStudioTabId && tab.id === activeTabId;
           const isLoading = loadingGraphIds.includes(tab.id);
           const graphStatus = graphTabStatuses.get(tab.id);
           const hasErrors = Boolean(graphStatus?.hasErrors);
@@ -141,6 +149,8 @@ export function TopBar({
             .sort((left, right) => left.username.localeCompare(right.username));
           const visibleCollaborators = tabCollaborators.slice(0, tabCollaborators.length >= 9 ? 2 : 3);
           return (
+            <React.Fragment key={tab.id}>
+            {(studioTabs || (studioTab ? [studioTab] : [])).filter((item) => tab.studioTabsBeforeId === item.id).map((item) => <div key={item.id} className={`graph-tab studio-workspace-tab${activeStudioTabId === item.id ? ' is-active' : ''}`} role="presentation"><button className="graph-tab-select" role="tab" aria-selected={activeStudioTabId === item.id} onClick={() => onSelectStudioTab?.(item.id)} title={item.label}>{item.hasIssues && <AlertTriangle className="graph-tab-status-error" size={13} aria-label="Studio has review issues" title="Studio has review issues" />}<span className="graph-tab-name">{item.label || 'Studio'}</span></button><button className="graph-tab-close" onClick={() => onCloseStudioTab?.(item.id)} title={`Close ${item.label || 'studio'}`} aria-label={`Close ${item.label || 'studio'}`}><X size={13} /></button></div>)}
             <div key={tab.id} className={`graph-tab ${active ? 'is-active' : ''}`} role="presentation" onContextMenu={(event) => {
               event.preventDefault();
               setTabMenu({ tab, x: Math.max(8, Math.min(event.clientX, window.innerWidth - 198 * uiScale)) / uiScale, y: Math.max(8, Math.min(event.clientY, window.innerHeight - 150 * uiScale)) / uiScale });
@@ -156,8 +166,11 @@ export function TopBar({
               </span>}
               <button className="graph-tab-close" onClick={() => onCloseTab?.(tab.id)} title={`Close ${tab.name}`} aria-label={`Close ${tab.name}`}><X size={13} /></button>
             </div>
+            {(studioTabs || (studioTab ? [studioTab] : [])).filter((item) => item.graphAnchorId === tab.id && !tabs.some((graph) => graph.studioTabsBeforeId === item.id)).map((item) => <div key={item.id} className={`graph-tab studio-workspace-tab${activeStudioTabId === item.id ? ' is-active' : ''}`} role="presentation"><button className="graph-tab-select" role="tab" aria-selected={activeStudioTabId === item.id} onClick={() => onSelectStudioTab?.(item.id)} title={item.label}>{item.hasIssues && <AlertTriangle className="graph-tab-status-error" size={13} aria-label="Studio has review issues" title="Studio has review issues" />}<span className="graph-tab-name">{item.label || 'Studio'}</span></button><button className="graph-tab-close" onClick={() => onCloseStudioTab?.(item.id)} title={`Close ${item.label || 'studio'}`} aria-label={`Close ${item.label || 'studio'}`}><X size={13} /></button></div>)}
+            </React.Fragment>
           );
         })}
+        {(studioTabs || (studioTab ? [studioTab] : [])).filter((item) => !tabs.some((tab) => tab.id === item.graphAnchorId)).map((item) => <div key={item.id} className={`graph-tab studio-workspace-tab${activeStudioTabId === item.id ? ' is-active' : ''}`} role="presentation"><button className="graph-tab-select" role="tab" aria-selected={activeStudioTabId === item.id} onClick={() => onSelectStudioTab?.(item.id)} title={item.label}>{item.hasIssues && <AlertTriangle className="graph-tab-status-error" size={13} aria-label="Studio has review issues" title="Studio has review issues" />}<span className="graph-tab-name">{item.label || 'Studio'}</span></button><button className="graph-tab-close" onClick={() => onCloseStudioTab?.(item.id)} title={`Close ${item.label || 'studio'}`} aria-label={`Close ${item.label || 'studio'}`}><X size={13} /></button></div>)}
         <button className={`topbar-icon-button new-tab-button${tabs.length === 0 ? ' is-empty' : ''}`} onClick={() => onAddTab?.()} disabled={isWorkspaceLoading} onContextMenu={(event) => {
           if (isWorkspaceLoading) { event.preventDefault(); return; }
           event.preventDefault();
