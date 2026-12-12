@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileVideo, Image as ImageIcon, MessageSquare, Layers, Save, Bot, Moon, Sun, Upload, X, Plus, ZoomIn } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileVideo, Image as ImageIcon, MessageSquare, Layers, Save, Bot, Moon, Sun, Upload, Download, Send, X, Plus, ZoomIn } from 'lucide-react';
 import { createEmbedBlock, EmbedNodeBuilder, getEmbedBlocks } from '../nodes/EmbedNodeBuilder.jsx';
 import { CharacterLimit } from '../ui/Inputs.jsx';
 import { createComponentRow, createMessageButton, createStringSelect, MessageComponentsBuilder, renderComponentEmoji, toDiscordComponents } from './MessageComponentsBuilder.jsx';
@@ -12,6 +12,10 @@ import { CustomEmoji } from '../ui/CustomEmoji.jsx';
 import { notifyStudioSwitchCancelled, useStudioDiscardConfirmation, useStudioEscape, useStudioSwitchClose } from './useStudioEscape.js';
 import { onPageBlur } from '../../core/pageFocus.js';
 import { isSafeImageMedia } from '../ui/mediaTypes.js';
+import { reserveDiscordWebhook, discordRetryAfterMilliseconds } from '../../core/webhookRateLimit.js';
+import { createPortableAttachments, MAX_PORTABLE_ASSET_FILE_BYTES, referencedAttachmentNames, restorePortableAttachments, rewriteAttachmentReferences } from '../../core/portableAssetMedia.js';
+import { getAssetImportSummary } from '../../core/assetImportSummary.js';
+import { AssetImportConfirmation } from '../ui/AssetImportConfirmation.jsx';
 
 const EMPTY_ATTACHMENTS = [];
 const STUDIO_DIVIDER_WIDTH = 6;
@@ -126,7 +130,7 @@ function PreviewRemoveButton({ label, disabled = false, disabledTitle = 'Disconn
   const removeButton = <button type="button" className="studio-preview-remove-button" aria-label={`Remove ${label}`} title={disabled ? disabledTitle : `Remove ${label}`} disabled={disabled} onClick={(event) => { event.preventDefault(); event.stopPropagation(); onClick?.(); }}><X size={13} /></button>;
   if (!warning) return hideRemove ? null : removeButton;
   const message = typeof warning === 'string' ? warning : warning.message;
-  return <span className="studio-preview-block-controls has-warning">
+  return <span className={`studio-preview-block-controls has-warning${hideRemove ? ' no-remove' : ''}`}>
     <button type="button" className="studio-preview-warning-button" aria-label={`Go to warning: ${message}`} title={`Go to warning: ${message}`} onClick={(event) => { event.preventDefault(); event.stopPropagation(); onWarningClick?.(); }}><AlertTriangle size={13} /></button>
     {!hideRemove && removeButton}
   </span>;
@@ -234,8 +238,10 @@ export function EmbedStudioView({
   componentsV2DisabledReason = '',
   isComponentsBuilderNode = false,
   componentsOnly = false,
+  debugMode = false,
   assetNameEditable = false,
   isAssetMode = false,
+  standaloneTab = false,
   initialTab = '',
   isContentWired = false,
   isEmbedWired = false,
@@ -256,6 +262,7 @@ export function EmbedStudioView({
   theme = 'dark',
   collaborators = [],
   onNameChange,
+  onIssuesChange,
   onContentChange,
   onBlocksChange,
   onAttachmentsChange,
@@ -264,6 +271,7 @@ export function EmbedStudioView({
   onComponentsChange,
   onComponentsV2LayoutChange,
   onEnableComponentsV2,
+  onSetComponentsV2Enabled,
   onSave,
   onSaveAs,
   onSaveComponentsV2As,
@@ -272,7 +280,8 @@ export function EmbedStudioView({
   saveLabel = 'Save embed',
   saveAsLabel = 'Save to library',
   showSaveAs = true,
-  showSave = true
+  showSave = true,
+  saveDisabled = false
 }) {
   const desktopPointerDragFallback = Boolean(desktopMode && window.__ARC_STUDIO_CONFIG__?.platform === 'macos');
   const previewMessageTime = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -306,6 +315,22 @@ export function EmbedStudioView({
   const [previewDropTarget, setPreviewDropTarget] = useState(null);
   const [desktopPointerDrag, setDesktopPointerDrag] = useState(null);
   const [studioBodyWidth, setStudioBodyWidth] = useState(0);
+  const [pendingAssetImport, setPendingAssetImport] = useState(null);
+  const assetFileInputRef = useRef(null);
+  const webhookInputRef = useRef(null);
+  const webhookRequestRef = useRef(null);
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookFocused, setWebhookFocused] = useState(false);
+  const [webhookSending, setWebhookSending] = useState(false);
+  const [webhookModalOpen, setWebhookModalOpen] = useState(false);
+  const [webhookProgress, setWebhookProgress] = useState(null);
+  const cancelWebhookSend = () => {
+    webhookRequestRef.current?.abort();
+    webhookRequestRef.current = null;
+    setWebhookSending(false);
+    setWebhookProgress(null);
+    setWebhookModalOpen(false);
+  };
   const previewDragRef = useRef(null);
   const desktopPointerDragRef = useRef(null);
   const desktopPointerDragHandlersRef = useRef({});
@@ -319,6 +344,162 @@ export function EmbedStudioView({
   const attachmentStatusDismissTimerRef = useRef(null);
   const galleryCloseTimerRef = useRef(null);
   const completedFirstAttachmentBatchRef = useRef(false);
+  const downloadAsset = async () => {
+    try {
+      const references = referencedAttachmentNames([blocks, components, componentsV2Layout, content]);
+      const portableAttachments = await createPortableAttachments(references, attachedFiles, mediaAssets, onLoadMediaContent);
+      const asset = { format: 'arc-message-asset', version: 1, exportedAt: new Date().toISOString(), name, content, blocks, attachments: portableAttachments, components, componentsV2Layout, componentsV2Enabled };
+      const serialized = JSON.stringify(asset, null, 2);
+      if (serialized.length > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error('This asset exceeds the 140 MiB export limit.');
+      const url = URL.createObjectURL(new Blob([serialized], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${String(name || 'message').trim().replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '') || 'message'}.asset.arc`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      window.__arc?.events?.emit?.('toast:notify', { title: 'Asset export failed', message: error.message || 'Could not package this asset.', type: 'error' });
+    }
+  };
+  const importAsset = async (file) => {
+    try {
+      if (!String(file.name || '').toLowerCase().endsWith('.asset.arc')) throw new Error('Choose an ARC asset file ending in .asset.arc.');
+      if (file.size > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error('This asset exceeds the 140 MiB import limit.');
+      const asset = JSON.parse(await file.text());
+      if (asset?.format !== 'arc-message-asset' || asset.version !== 1) throw new Error('This is not a supported ARC message asset.');
+      if (asset.attachments !== undefined && !Array.isArray(asset.attachments)) throw new Error('This asset has an invalid attachment list.');
+      if ((asset.attachments || []).length > 10) throw new Error('This asset contains more than 10 uploaded files.');
+      setPendingAssetImport({ file, asset, summary: getAssetImportSummary(file, asset, 'message') });
+    } catch (error) {
+      window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not read this asset.', type: 'error' });
+    }
+  };
+  const confirmAssetImport = async () => {
+    const pending = pendingAssetImport;
+    if (!pending) return;
+    setPendingAssetImport(null);
+    try {
+      const { asset } = pending;
+      const restored = await restorePortableAttachments(asset.attachments || [], onUploadMedia);
+      if (typeof asset.name === 'string') onNameChange?.(asset.name);
+      if (typeof asset.content === 'string') onContentChange?.(asset.content);
+      if (Array.isArray(asset.blocks)) onBlocksChange?.(rewriteAttachmentReferences(asset.blocks, restored.filenameMap));
+      if (Array.isArray(asset.attachments)) onAttachmentsChange?.(restored.attachments);
+      if (Array.isArray(asset.components)) onComponentsChange?.(rewriteAttachmentReferences(asset.components, restored.filenameMap));
+      if (Array.isArray(asset.componentsV2Layout)) onComponentsV2LayoutChange?.(rewriteAttachmentReferences(asset.componentsV2Layout, restored.filenameMap));
+      if (typeof asset.componentsV2Enabled === 'boolean') {
+        if (onSetComponentsV2Enabled) onSetComponentsV2Enabled(asset.componentsV2Enabled);
+        else if (asset.componentsV2Enabled && !componentsV2Enabled) onEnableComponentsV2?.();
+      }
+      window.__arc?.events?.emit?.('toast:notify', { title: 'Asset imported', message: restored.mediaUploadFailed ? 'Message loaded. Some files remain embedded in this draft because they could not be added to project media.' : 'Message and uploaded files loaded into the studio.', type: restored.mediaUploadFailed ? 'warning' : 'success' });
+    } catch (error) {
+      window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not import this asset.', type: 'error' });
+    }
+  };
+  const sendToWebhook = async () => {
+    if (!webhookUrl.trim() || webhookSending) return;
+    setWebhookSending(true);
+    try {
+      let target;
+      try { target = new URL(webhookUrl.trim()); } catch { throw new Error('Enter a valid Discord webhook URL.'); }
+      if (target.protocol !== 'https:' || target.hostname !== 'discord.com' || !/^\/api\/webhooks\/\d+\/[A-Za-z0-9._-]+\/?$/.test(target.pathname) || target.search || target.hash) throw new Error('Enter a Discord webhook URL.');
+      const rateLimit = await reserveDiscordWebhook(target.href);
+      const embed = {};
+      for (const block of blocks || []) {
+        if (block.type === 'title' && block.value) embed.title = block.value;
+        else if (block.type === 'description' && block.value) embed.description = block.value;
+        else if (block.type === 'url' && block.value) embed.url = block.value;
+        else if (block.type === 'color' && block.value) embed.color = Number.parseInt(String(block.value).replace('#', ''), 16);
+        else if (block.type === 'timestamp') {
+          const value = block.now ? 'now' : block.value;
+          if (value) embed.timestamp = value === 'now' ? new Date().toISOString() : value;
+        }
+        else if (block.type === 'field' && (block.name || block.value)) (embed.fields ||= []).push({ name: block.name || '\u200b', value: block.value || '\u200b', inline: Boolean(block.inline) });
+        else if (block.type === 'author' && block.name) embed.author = { name: block.name, ...(block.url ? { url: block.url } : {}), ...(block.icon ? { icon_url: block.icon } : {}) };
+        else if (block.type === 'footer' && block.text) embed.footer = { text: block.text, ...(block.icon ? { icon_url: block.icon } : {}) };
+        else if (block.type === 'image' && block.url) embed.image = { url: block.url };
+        else if (block.type === 'thumbnail' && block.url) embed.thumbnail = { url: block.url };
+      }
+      const buildControl = (control) => {
+        const selectType = ({ string_select: 3, user_select: 5, role_select: 6, mentionable_select: 7, channel_select: 8 })[control.type];
+        if (selectType) return { type: selectType, custom_id: control.customId || '', ...(control.placeholder ? { placeholder: control.placeholder } : {}), min_values: Number(control.minValues ?? 0), max_values: Number(control.maxValues ?? 1), ...(control.type === 'string_select' ? { options: (control.options || []).map((option) => ({ label: option.label || '', value: option.value || '', ...(option.description ? { description: option.description } : {}) })) } : {}), ...(control.type === 'channel_select' && control.channelTypes?.length ? { channel_types: control.channelTypes.map(Number) } : {}) };
+        return { type: 2, style: ({ primary: 1, secondary: 2, success: 3, danger: 4, link: 5 })[control.style] || 1, label: control.label || 'Button', ...(control.style === 'link' ? { url: control.url } : { custom_id: control.customId }), disabled: Boolean(control.disabled) };
+      };
+      const buildV2 = (items) => (items || []).map((item) => {
+        if (item.type === 'text_display') return { type: 10, content: item.content || '' };
+        if (item.type === 'separator') return { type: 14, divider: item.divider !== false, spacing: Number(item.spacing) === 2 ? 2 : 1 };
+        if (item.type === 'container') return { type: 17, components: buildV2(item.children), ...(item.accentColor ? { accent_color: Number.parseInt(String(item.accentColor).replace('#', ''), 16) } : {}), ...(item.spoiler ? { spoiler: true } : {}) };
+        if (item.type === 'media_gallery') return { type: 12, items: (item.items || []).map((media) => ({ media: { url: media.url }, ...(media.description ? { description: media.description } : {}), ...(media.spoiler ? { spoiler: true } : {}) })) };
+        if (item.type === 'file') return { type: 13, file: { url: item.url }, ...(item.spoiler ? { spoiler: true } : {}) };
+        if (item.type === 'section') return { type: 9, components: (item.texts || []).map((text) => ({ type: 10, content: text })), ...(item.accessory?.type === 'button' ? { accessory: buildControl(item.accessory) } : item.accessory?.type === 'thumbnail' ? { accessory: { type: 11, media: { url: item.accessory.url }, ...(item.accessory.description ? { description: item.accessory.description } : {}) } } : {}) };
+        if (item.type === 'action_row') return { type: 1, components: (item.components || []).map(buildControl) };
+        return null;
+      }).filter(Boolean);
+      const hasComponents = componentsV2Enabled ? componentsV2Layout.length > 0 : components.length > 0;
+      const message = componentsV2Enabled
+        ? { flags: 32768, components: buildV2(componentsV2Layout) }
+        : { content, ...(Object.keys(embed).length ? { embeds: [embed] } : {}), ...(components.length ? { components: toDiscordComponents(components, appEmojis) } : {}) };
+      target.searchParams.set('wait', 'true');
+      if (hasComponents) target.searchParams.set('with_components', 'true');
+      const references = referencedAttachmentNames([content, blocks, components, componentsV2Layout]);
+      const portable = await createPortableAttachments(references, attachedFiles, mediaAssets, onLoadMediaContent);
+      const form = new FormData();
+      const files = portable.map((attachment, index) => {
+        const base64 = String(attachment.data || '').split(',')[1] || '';
+        const binary = atob(base64);
+        const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+        const filename = attachment.filename || `upload-${index + 1}`;
+        const id = String(index);
+        return { id, filename, file: new File([bytes], filename, { type: attachment.contentType || 'application/octet-stream' }) };
+      });
+      if (files.length) {
+        message.attachments = files.map(({ id, filename }) => ({ id, filename }));
+        form.append('payload_json', JSON.stringify(message));
+        files.forEach(({ id, file }) => form.append(`files[${id}]`, file, file.name));
+      }
+      const response = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        webhookRequestRef.current = xhr;
+        xhr.open('POST', target.href);
+        if (!files.length) xhr.setRequestHeader('Content-Type', 'application/json');
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) setWebhookProgress(Math.round(event.loaded / event.total * 100));
+        };
+        xhr.onload = () => resolve({ status: xhr.status, ok: xhr.status >= 200 && xhr.status < 300, text: () => Promise.resolve(xhr.responseText), getHeader: (name) => xhr.getResponseHeader(name) });
+        xhr.onerror = () => reject(new TypeError('Webhook request failed.'));
+        xhr.onabort = () => reject(new DOMException('Request cancelled', 'AbortError'));
+        xhr.send(files.length ? form : JSON.stringify(message));
+      });
+      const responseText = await response.text();
+      let result = {};
+      try { result = responseText ? JSON.parse(responseText) : {}; } catch {}
+      if (response.status === 429) {
+        const retryAfter = Math.max(1000, Number(result.retry_after || 0) * 1000);
+        rateLimit.applyRetryAfter(retryAfter);
+        throw new Error(`Discord is rate limiting this webhook. Try again in ${Math.ceil(retryAfter / 1000)} seconds.`);
+      }
+      if (!response.ok) throw new Error(result.message || `Discord rejected the message (${response.status}).`);
+      window.__arc?.events?.emit?.('toast:notify', { title: 'Sent to Discord', message: 'The message was delivered to the webhook.', type: 'success' });
+      setWebhookModalOpen(false);
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+      const message = error instanceof TypeError ? 'Discord could not be reached from this browser. Check the connection or browser CORS support.' : error.message || 'Could not send the message.';
+      window.__arc?.events?.emit?.('toast:notify', { title: 'Webhook send failed', message, type: 'error' });
+    } finally { webhookRequestRef.current = null; setWebhookSending(false); setWebhookProgress(null); }
+  };
+  const handleAssetDragOver = (event) => {
+    if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  };
+  const handleAssetDrop = (event) => {
+    if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const file = Array.from(event.dataTransfer.files || []).find((item) => String(item.name || '').toLowerCase().endsWith('.asset.arc'));
+    if (file) importAsset(file);
+    else window.__arc?.events?.emit?.('toast:notify', { title: 'Unsupported asset', message: 'Drop a supported .asset.arc file into the studio.', type: 'error' });
+  };
   useEffect(() => {
     const gallerySpoilerKeys = new Set();
     const containerSpoilerIds = new Set();
@@ -443,11 +624,7 @@ export function EmbedStudioView({
   };
   const startPreviewMove = (event, scope, id) => {
     event.stopPropagation();
-    event.currentTarget.classList.add('is-dragging');
-    event.dataTransfer.effectAllowed = 'move';
-    const payload = { kind: 'move', scope, id };
-    previewDragRef.current = payload;
-    event.dataTransfer.setData('application/x-arc-studio-preview', JSON.stringify(payload));
+    event.preventDefault();
   };
   const endPreviewMove = (event) => {
     event.stopPropagation();
@@ -892,7 +1069,7 @@ export function EmbedStudioView({
   const colorBlock = previewItems.find((block) => block.type === 'color');
   const colorWire = colorBlock && wireFor(colorBlock, 'value');
   const color = colorWire ? (items.find((block) => block.type === 'color')?.value || '#5865F2') : colorBlock ? (colorBlock.value || '') : '#5865F2';
-  const fields = previewItems.filter((block) => block.type === 'field' && (block.name || block.value));
+  const fields = previewItems.filter((block) => block.type === 'field');
 
   const textCount = items.reduce((total, block) => {
     if (block.type === 'title' || block.type === 'description') return total + String(block.value || '').length;
@@ -921,9 +1098,9 @@ export function EmbedStudioView({
   };
 
   for (const block of items) {
-    if (block.type === 'field' && (block.name || block.value)) {
-      if (!block.name) setError(block, 'name', 'Field name is required.');
-      if (!block.value) setError(block, 'value', 'Field value is required.');
+    if (block.type === 'field') {
+      if (!String(block.name || '').trim()) setError(block, 'name', 'Field name is required.');
+      if (!String(block.value || '').trim()) setError(block, 'value', 'Field value is required.');
     }
     for (const key of ['url', 'icon']) {
       if (block[key] && ['url', 'image', 'thumbnail', 'author', 'footer'].includes(block.type) && !validUrl(block[key], ['image', 'thumbnail'].includes(block.type))) {
@@ -933,50 +1110,53 @@ export function EmbedStudioView({
   }
 
   const componentErrors = [];
+  const addComponentError = (message, rowId = null, componentId = null, field = null) => {
+    componentErrors.push({ message, rowId, componentId, field });
+  };
   const selectTypes = new Set(['string_select', 'user_select', 'role_select', 'mentionable_select', 'channel_select']);
   const customIds = new Set();
 
-  if (components.length > 5) componentErrors.push('Discord messages support up to 5 action rows.');
+  if (components.length > 5) addComponentError('Discord messages support up to 5 action rows.', components[5]?.id || components[0]?.id);
 
   components.slice(0, 5).forEach((row, rowIndex) => {
     const rowItems = Array.isArray(row.components) ? row.components : [];
-    if (!rowItems.length) componentErrors.push(`Action row ${rowIndex + 1} needs a button or select menu.`);
-    if (rowItems.length > 5) componentErrors.push(`Action row ${rowIndex + 1} supports up to 5 components.`);
+    if (!rowItems.length) addComponentError(`Action row ${rowIndex + 1} needs a button or select menu.`, row.id);
+    if (rowItems.length > 5) addComponentError(`Action row ${rowIndex + 1} supports up to 5 components.`, row.id);
     const select = rowItems.find((item) => selectTypes.has(item.type));
     if (select && (rowItems.length !== 1 || (rowItems.length && rowItems[0] !== select))) {
-      componentErrors.push(`Action row ${rowIndex + 1}: a select menu must be the only component in its row.`);
+      addComponentError(`Action row ${rowIndex + 1}: a select menu must be the only component in its row.`, row.id, select?.id);
     }
 
     rowItems.forEach((component, componentIndex) => {
       const label = `Row ${rowIndex + 1}, component ${componentIndex + 1}`;
       if (selectTypes.has(component.type)) {
-        if (!String(component.customId || '').trim()) componentErrors.push(`${label}: enter a custom ID for the select menu.`);
+        if (!String(component.customId || '').trim()) addComponentError(`${label}: enter a custom ID for the select menu.`, row.id, component.id, 'customId');
         if (component.type === 'string_select') {
-          if (!component.options?.length || component.options.length > 25) componentErrors.push(`${label}: add between 1 and 25 options.`);
+          if (!component.options?.length || component.options.length > 25) addComponentError(`${label}: add between 1 and 25 options.`, row.id, component.id, 'options');
           if (component.options?.some((option) => !String(option.label || '').trim() || !String(option.value || '').trim())) {
-            componentErrors.push(`${label}: every option needs a label and value.`);
+            addComponentError(`${label}: every option needs a label and value.`, row.id, component.id, 'options');
           }
           if (new Set((component.options || []).map((option) => option.value)).size !== (component.options || []).length) {
-            componentErrors.push(`${label}: option values must be unique.`);
+            addComponentError(`${label}: option values must be unique.`, row.id, component.id, 'options');
           }
           if ((component.options || []).length && Number(component.maxValues) > component.options.length) {
-            componentErrors.push(`${label}: maximum selections cannot exceed the number of options.`);
+            addComponentError(`${label}: maximum selections cannot exceed the number of options.`, row.id, component.id, 'maxValues');
           }
         }
         if (Number(component.minValues) > Number(component.maxValues)) {
-          componentErrors.push(`${label}: minimum selections cannot exceed maximum selections.`);
+          addComponentError(`${label}: minimum selections cannot exceed maximum selections.`, row.id, component.id, 'minValues');
         }
         const customId = String(component.customId || '').trim();
-        if (customId && customIds.has(customId)) componentErrors.push(`${label}: custom IDs must be unique in the message.`);
+        if (customId && customIds.has(customId)) addComponentError(`${label}: custom IDs must be unique in the message.`, row.id, component.id, 'customId');
         if (customId) customIds.add(customId);
       } else if (component.style === 'link') {
-        if (!String(component.label || '').trim()) componentErrors.push(`${label}: enter a button label.`);
-        if (!String(component.url || '').trim() || !validUrl(component.url)) componentErrors.push(`${label}: enter a valid HTTP or HTTPS URL.`);
+        if (!String(component.label || '').trim()) addComponentError(`${label}: enter a button label.`, row.id, component.id, 'label');
+        if (!String(component.url || '').trim() || !validUrl(component.url)) addComponentError(`${label}: enter a valid HTTP or HTTPS URL.`, row.id, component.id, 'url');
       } else {
-        if (!String(component.label || '').trim()) componentErrors.push(`${label}: enter a button label.`);
+        if (!String(component.label || '').trim()) addComponentError(`${label}: enter a button label.`, row.id, component.id, 'label');
         const customId = String(component.customId || '').trim();
-        if (!customId) componentErrors.push(`${label}: enter a custom ID for the button.`);
-        if (customId && customIds.has(customId)) componentErrors.push(`${label}: custom IDs must be unique in the message.`);
+        if (!customId) addComponentError(`${label}: enter a custom ID for the button.`, row.id, component.id, 'customId');
+        if (customId && customIds.has(customId)) addComponentError(`${label}: custom IDs must be unique in the message.`, row.id, component.id, 'customId');
         if (customId) customIds.add(customId);
       }
     });
@@ -1070,6 +1250,7 @@ export function EmbedStudioView({
   const visibleV2GlobalErrors = selectedV2BlockId ? [] : v2GlobalComponentErrors;
   const hasValidationErrors = (!componentsV2Enabled && (textCount > 6000 || Object.keys(validation).length > 0 || componentErrors.length > 0)) || v2ComponentErrors.length > 0;
   const saveDisabledTitle = hasValidationErrors ? 'Fix the highlighted issues before saving.' : undefined;
+  useEffect(() => { onIssuesChange?.(hasValidationErrors); }, [hasValidationErrors, onIssuesChange]);
 
   const safePreviewUrl = (value) => {
     const normalized = String(value || '').trim();
@@ -1154,6 +1335,19 @@ export function EmbedStudioView({
     if (wireFor(block, key)) return;
   };
 
+  const focusEmbedIssue = (blockId, key) => {
+    const block = items.find((item) => item.id === blockId);
+    if (!block) return;
+    focusEditorBlock(block);
+    window.setTimeout(() => {
+      const root = document.getElementById(`embed_block_${blockId}`);
+      if (root?.classList.contains('is-collapsed')) root.querySelector('.embed-subnode-header')?.click();
+      const field = root?.querySelector(`[data-embed-field="${key}"]`);
+      field?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      field?.querySelector('input, textarea, button')?.focus({ preventScroll: true });
+    }, 100);
+  };
+
   const focusComponent = (componentId) => {
     selectTab('components');
     setFocusedEmbedBlockId(null);
@@ -1224,6 +1418,23 @@ export function EmbedStudioView({
     setFocusedComponentRowId(rowId);
     setSelectedComponentId(componentId);
   };
+  const focusComponentIssue = (issue) => {
+    if (!issue) return;
+    if (issue.componentId) focusComponent(issue.componentId);
+    else if (issue.rowId) focusComponentRow(issue.rowId);
+    else selectTab('components');
+    window.setTimeout(() => {
+      const editor = [...(studioBodyRef.current?.querySelectorAll('[data-component-id], [data-component-row-id]') || [])]
+        .find((element) => issue.componentId
+          ? element.dataset.componentId === issue.componentId
+          : element.dataset.componentRowId === issue.rowId);
+      const target = issue.field
+        ? editor?.querySelector(`[data-component-field="${issue.field}"]`)
+        : editor;
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      if (issue.field) target?.querySelector('input, textarea, button')?.focus({ preventScroll: true });
+    }, 100);
+  };
   const addButtonToRow = (rowId) => {
     const row = components.find((item) => item.id === rowId);
     const button = createMessageButton('primary', `Button ${(row?.components?.length || 0) + 1}`);
@@ -1258,11 +1469,19 @@ export function EmbedStudioView({
     if (!blockId) return;
     if (scope === 'embed') {
       if (embedBlockHasWires(blockId)) return;
+      const removed = items.find((block) => block.id === blockId);
+      const remainingFields = items.filter((block) => block.type === 'field' && block.id !== blockId);
+      const removedFieldIndex = items.filter((block) => block.type === 'field').findIndex((block) => block.id === blockId);
       onBlocksChange?.((current) => {
         const currentBlocks = Array.isArray(current) ? current : [];
-        const removed = currentBlocks.find((block) => block.id === blockId);
-        return currentBlocks.filter((block) => block.id !== blockId && !(removed?.type === 'footer' && block.type === 'timestamp'));
+        const currentRemoved = currentBlocks.find((block) => block.id === blockId);
+        return currentBlocks.filter((block) => block.id !== blockId && !(currentRemoved?.type === 'footer' && block.type === 'timestamp'));
       });
+      if (removed?.type === 'field' && remainingFields.length) {
+        const nextField = remainingFields[Math.max(0, Math.min(removedFieldIndex - 1, remainingFields.length - 1))];
+        focusEditorBlock(nextField);
+        return;
+      }
     } else if (scope === 'components-v2') {
       const removeNested = (current) => (current || []).filter((block) => block.id !== blockId).map((block) => Array.isArray(block.children) ? { ...block, children: removeNested(block.children) } : block);
       onComponentsV2LayoutChange?.(removeNested);
@@ -1397,15 +1616,14 @@ export function EmbedStudioView({
     if (block.type === 'separator') return <div className={`discord-v2-separator is-interactive spacing-${block.spacing === 2 ? 'large' : 'small'}`} key={key} title="Click to select separator"><span /></div>;
     if (block.type === 'section') return <div className="discord-v2-section" key={key}>
       <div className="discord-v2-section-copy">
-        {(block.texts?.length ? block.texts : ['']).map((text, index) => {
-          const issue = getV2Issue(block.id, 'text', index);
-          return <div className={`discord-v2-section-item ${isV2SectionItemSelected(block.id, 'text', index) ? 'is-selected' : ''}`} data-preview-validation-target={`${block.id}:text:${index}`} key={`${key}_text_${index}`} title="Click to edit this section text" onClick={(event) => { event.stopPropagation(); openV2TextEditor(block.id, index); }}>{String(text || '').trim() ? <div className="discord-v2-text is-interactive">{renderDiscordFormattedText(text)}</div> : v2EmptyBlock(`Empty text ${index + 1}`)}{issue && <PreviewRemoveButton label={`section text ${index + 1}`} warning={issue} disabled={(block.texts || []).length <= 1} disabledTitle="A section must keep at least one text block" onWarningClick={() => focusV2Issue(issue)} onClick={() => removeV2SectionText(block.id, index)} />}</div>;
-        })}
+        {block.texts?.length ? block.texts.map((text, index) => {
+          return <div className={`discord-v2-section-item ${isV2SectionItemSelected(block.id, 'text', index) ? 'is-selected' : ''}`} data-preview-validation-target={`${block.id}:text:${index}`} key={`${key}_text_${index}`} title="Click to edit this section text" onClick={(event) => { event.stopPropagation(); openV2TextEditor(block.id, index); }}>{String(text || '').trim() ? <div className="discord-v2-text is-interactive">{renderDiscordFormattedText(text)}</div> : v2EmptyBlock(`Empty text ${index + 1}`)}{block.texts.length > 1 && <PreviewRemoveButton label={`section text ${index + 1}`} onClick={() => removeV2SectionText(block.id, index)} />}</div>;
+        }) : <div className={`discord-v2-section-item ${isV2SectionItemSelected(block.id, 'text', 0) ? 'is-selected' : ''}`} data-preview-validation-target={`${block.id}:text:0`} title="Click to add section text" onClick={(event) => { event.stopPropagation(); openV2TextEditor(block.id, 0); }}>{v2EmptyBlock('Add section text', 'Select to add text')}</div>}
       </div>
       <div className={`discord-v2-accessory discord-v2-section-item ${isV2SectionItemSelected(block.id, 'accessory') && block.accessory?.type !== 'button' ? 'is-selected' : ''}`} data-preview-validation-target={`${block.id}:accessory`} onClick={(event) => { event.stopPropagation(); focusV2Block(block.id, { kind: 'accessory' }); }}>
-        {block.accessory?.type === 'thumbnail' ? <><PreviewImage src={resolvePreviewImageSource(block.accessory.url)} className="discord-v2-thumbnail is-interactive" alt={block.accessory.description || 'Section thumbnail'} placeholderText="Thumbnail unavailable" title="Click to edit section accessory" /><PreviewRemoveButton label="section thumbnail" warning={getV2Issue(block.id, 'accessory')} onWarningClick={() => focusV2Issue(getV2Issue(block.id, 'accessory'))} onClick={() => removePreviewComponent('components-v2-accessory', block.id)} /></>
-          : block.accessory?.type === 'button' ? <div className={`discord-preview-component-wrap ${selectedComponentId === block.accessory.id || isV2SectionItemSelected(block.id, 'accessory') ? 'is-selected' : ''}`}><button type="button" className={`discord-message-btn is-style-${block.accessory?.style || 'primary'}`} onClick={(event) => { event.stopPropagation(); openButtonEditor({ scope: 'components-v2-accessory', blockId: block.id }, block.accessory); }} onContextMenu={(event) => { event.preventDefault(); openButtonEditor({ scope: 'components-v2-accessory', blockId: block.id }, block.accessory); }}>{renderDiscordFormattedText(block.accessory?.label || 'Button')}</button><PreviewRemoveButton label="section button" warning={getV2Issue(block.id, 'accessory')} onWarningClick={() => focusV2Issue(getV2Issue(block.id, 'accessory'))} onClick={() => removePreviewComponent('components-v2-accessory', block.id)} /></div>
-            : <>{v2EmptyBlock('Missing section accessory', 'Select to add a button or thumbnail')}{getV2Issue(block.id, 'accessory') && <PreviewRemoveButton label="section accessory" warning={getV2Issue(block.id, 'accessory')} disabled disabledTitle="There is no accessory to remove" onWarningClick={() => focusV2Issue(getV2Issue(block.id, 'accessory'))} onClick={() => removePreviewComponent('components-v2-accessory', block.id)} />}</>}
+        {block.accessory?.type === 'thumbnail' ? <div className="discord-v2-accessory-frame is-thumbnail"><PreviewImage src={resolvePreviewImageSource(block.accessory.url)} className="discord-v2-thumbnail is-interactive" alt={block.accessory.description || 'Section thumbnail'} placeholderText="Thumbnail unavailable" title="Click to edit section accessory" /></div>
+          : block.accessory?.type === 'button' ? <div className="discord-v2-accessory-frame"><div className={`discord-preview-component-wrap ${selectedComponentId === block.accessory.id || isV2SectionItemSelected(block.id, 'accessory') ? 'is-selected' : ''}`}><button type="button" className={`discord-message-btn is-style-${block.accessory?.style || 'primary'}`} onClick={(event) => { event.stopPropagation(); openButtonEditor({ scope: 'components-v2-accessory', blockId: block.id }, block.accessory); }} onContextMenu={(event) => { event.preventDefault(); openButtonEditor({ scope: 'components-v2-accessory', blockId: block.id }, block.accessory); }}>{renderDiscordFormattedText(block.accessory?.label || 'Button')}{block.accessory.style === 'link' && <ExternalLink className="discord-btn-link-icon" size={14} aria-hidden="true" />}</button></div></div>
+            : <div className="discord-v2-accessory-empty"><div className="discord-v2-empty-block is-interactive" title="Select to add a button or image"><span>Add an accessory</span><small>Select to add a button or image</small></div></div>}
       </div>
     </div>;
     if (block.type === 'media_gallery') return (block.items || []).length
@@ -1444,12 +1662,12 @@ export function EmbedStudioView({
         else focusV2Block(block.id);
       }} onContextMenu={(event) => openV2ContainerContextMenu(event, block.id)}><PreviewRemoveButton label="container" onClick={() => removePreviewBlock('components-v2', block.id)} />{(block.children || []).length ? block.children.map((child, index) => {
         const issue = getV2Issue(child.id);
-        return <div className={`studio-preview-nested-block ${previewBlockClass(child.id, 'components-v2')}`} key={child.id || `${key}_${index}`} data-preview-block-id={child.id} data-preview-validation-target={child.id} data-preview-scope="components-v2" data-preview-parent-container-id={block.id} draggable={!desktopPointerDragFallback} onClick={(event) => { event.stopPropagation(); focusV2Block(child.id); }} onDragStart={(event) => startPreviewMove(event, 'components-v2', child.id)} onDragEnd={endPreviewMove}>{renderV2Block(child, `${key}_${index}`)}<PreviewRemoveButton label={child.type.replaceAll('_', ' ')} warning={issue} onWarningClick={() => focusV2Issue(issue)} onClick={() => removePreviewBlock('components-v2', child.id)} hideRemove={child.type === 'section'} /></div>;
+        return <div className={`studio-preview-nested-block ${previewBlockClass(child.id, 'components-v2')}${child.type === 'section' ? ' is-v2-section-block' : ''}`} key={child.id || `${key}_${index}`} data-preview-block-id={child.id} data-preview-validation-target={child.id} data-preview-scope="components-v2" data-preview-parent-container-id={block.id} draggable={!desktopPointerDragFallback} onClick={(event) => { event.stopPropagation(); focusV2Block(child.id); }} onDragStart={(event) => startPreviewMove(event, 'components-v2', child.id)} onDragEnd={endPreviewMove}>{renderV2Block(child, `${key}_${index}`)}<PreviewRemoveButton label={child.type.replaceAll('_', ' ')} warning={issue} onWarningClick={() => focusV2Issue(issue)} onClick={() => removePreviewBlock('components-v2', child.id)} /></div>;
       }) : v2EmptyBlock('Empty container', 'Drag an eligible block here to add it')}</div>;
     }
     if (block.type === 'action_row') return <div className={`discord-action-row ${previewDropTarget?.id === block.id && previewDropTarget?.placement === 'inside' ? 'is-drop-target' : ''}`} key={key}>
       {(block.components || []).map((button, index) => <div className={`discord-preview-component-wrap ${selectedComponentId === button.id ? 'is-selected' : ''}`} key={button.id || `${key}_${index}`}>
-        <button type="button" className={`discord-message-btn is-style-${button.style || 'primary'}`} onClick={(event) => { event.stopPropagation(); openButtonEditor({ scope: 'components-v2', blockId: block.id, buttonId: button.id }, button); }} onContextMenu={(event) => { event.preventDefault(); openButtonEditor({ scope: 'components-v2', blockId: block.id, buttonId: button.id }, button); }}>{button.emoji && <span className="discord-btn-emoji">{renderComponentEmoji(button.emoji, appEmojis)}</span>}{renderDiscordFormattedText(button.label || 'Button')}</button>
+        <button type="button" className={`discord-message-btn is-style-${button.style || 'primary'}`} onClick={(event) => { event.stopPropagation(); openButtonEditor({ scope: 'components-v2', blockId: block.id, buttonId: button.id }, button); }} onContextMenu={(event) => { event.preventDefault(); openButtonEditor({ scope: 'components-v2', blockId: block.id, buttonId: button.id }, button); }}>{button.emoji && <span className="discord-btn-emoji">{renderComponentEmoji(button.emoji, appEmojis)}</span>}{renderDiscordFormattedText(button.label || 'Button')}{button.style === 'link' && <ExternalLink className="discord-btn-link-icon" size={14} aria-hidden="true" />}</button>
         <PreviewRemoveButton label="button" onClick={() => removePreviewComponent('components-v2', block.id, button.id, index)} />
       </div>)}
       {(block.components || []).length < 5 && <button type="button" className="discord-preview-add-button" onClick={(event) => { event.stopPropagation(); addV2ButtonToRow(block.id); }}><Plus size={13} /> Button</button>}
@@ -1532,12 +1750,12 @@ export function EmbedStudioView({
 
   return (
     <>
-      <section ref={studioRootRef} className={`embed-studio${desktopPointerDragFallback ? ' is-pointer-drag-fallback' : ''}`} aria-label={componentsV2Enabled || isComponentsBuilderNode ? 'Component Studio' : 'Embed Studio'} onPointerDownCapture={beginDesktopPointerDrag} onClickCapture={handleDesktopStudioClickCapture}>
+      <section ref={studioRootRef} className={`embed-studio${desktopPointerDragFallback ? ' is-pointer-drag-fallback' : ''}`} aria-label={componentsV2Enabled || isComponentsBuilderNode ? 'Component Studio' : 'Embed Studio'} onPointerDownCapture={beginDesktopPointerDrag} onClickCapture={handleDesktopStudioClickCapture} onDragOverCapture={handleAssetDragOver} onDropCapture={handleAssetDrop}>
         <header className="embed-studio-header">
-          <button className="embed-studio-back" onClick={closeStudio} title="Return to node graph">
+          {!standaloneTab && <button className="embed-studio-back" onClick={closeStudio} title="Return to node graph">
             <ArrowLeft size={15} />
             <span>Back to graph</span>
-          </button>
+          </button>}
 
           <div className="embed-studio-title">
             <span>{componentsOnly ? (isComponentsBuilderNode ? 'Component Studio' : 'Message Components') : componentsV2Enabled ? 'Component Studio' : 'Embed Studio'}</span>
@@ -1562,6 +1780,10 @@ export function EmbedStudioView({
           </div>}
 
           <div className="embed-studio-actions">
+            <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importAsset(file); event.target.value = ''; }} />
+            <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Import message asset" onClick={() => assetFileInputRef.current?.click()} title="Import a portable message asset"><Upload size={16} /></button>
+            <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Export message asset" onClick={downloadAsset} title="Export this message as a portable asset"><Download size={16} /></button>
+            <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Send to Discord webhook" onClick={() => setWebhookModalOpen(true)} title="Send this message to a Discord webhook"><Send size={16} /></button>
             {showSaveAs && (!componentsOnly || componentsV2Enabled) && (
               <button
                 className={`embed-studio-secondary ${!showSave ? 'is-primary' : ''}`}
@@ -1577,10 +1799,10 @@ export function EmbedStudioView({
               <button
                 className="embed-studio-save"
                 onClick={onSave}
-                disabled={hasValidationErrors}
+                disabled={hasValidationErrors || saveDisabled}
                 title={saveDisabledTitle}
               >
-                <Check size={15} />
+                <Save size={15} />
                 <span>{saveLabel}</span>
               </button>
             )}
@@ -1693,7 +1915,7 @@ export function EmbedStudioView({
                   desktopPointerDragFallback={desktopPointerDragFallback}
                 />
               ) : componentsV2Enabled ? (
-                <ComponentsV2Builder value={componentsV2Layout} focusedBlockId={focusedV2BlockId} focusedItemId={focusedV2ItemId} focusedSectionItem={focusedV2SectionItem} focusedComponentId={selectedComponentId} onSelectComponent={setSelectedComponentId} focusOnly onSelectBlock={setFocusedV2BlockId} onChange={onComponentsV2LayoutChange} graphVariables={graphVariables} templateValuePaths={templateValuePaths} templateSuggestions={templateSuggestions} templateFunctions={templateFunctions} appEmojis={appEmojis} botProfile={botProfile} attachments={attachedFiles} mediaAssets={mediaAssets} onSelectMediaAsset={attachMediaAsset} onUploadMedia={onUploadMedia} desktopPointerDragFallback={desktopPointerDragFallback} />
+                <ComponentsV2Builder value={componentsV2Layout} focusedBlockId={focusedV2BlockId} focusedItemId={focusedV2ItemId} focusedSectionItem={focusedV2SectionItem} focusedComponentId={selectedComponentId} onSelectComponent={setSelectedComponentId} focusOnly onSelectBlock={setFocusedV2BlockId} onChange={onComponentsV2LayoutChange} graphVariables={graphVariables} templateValuePaths={templateValuePaths} templateSuggestions={templateSuggestions} templateFunctions={templateFunctions} appEmojis={appEmojis} botProfile={botProfile} attachments={attachedFiles} mediaAssets={mediaAssets} onSelectMediaAsset={attachMediaAsset} onUploadMedia={onUploadMedia} desktopPointerDragFallback={desktopPointerDragFallback} debugMode={debugMode} />
               ) : (
                 <MessageComponentsBuilder
                   rows={components}
@@ -1721,10 +1943,11 @@ export function EmbedStudioView({
             )}
 
             {!componentsV2Enabled && componentErrors.length > 0 && (
-              <div className="embed-studio-validation-banner" role="alert">
+              <div className="embed-studio-validation-banner is-warning is-linked" role="alert">
                 <span className="validation-banner-title">Warning:</span>
-                <span>{componentErrors[0]}</span>
-                {componentErrors.length > 1 && <small> (+{componentErrors.length - 1} more)</small>}
+                <div className="embed-studio-validation-messages">
+                  {componentErrors.map((issue, index) => <button type="button" className="embed-studio-validation-link" key={`${issue.componentId || issue.rowId || 'global'}_${index}`} onClick={() => focusComponentIssue(issue)}>{issue.message}</button>)}
+                </div>
               </div>
             )}
             {(visibleV2ComponentIssues.length > 0 || visibleV2GlobalErrors.length > 0) && <div className="embed-studio-validation-banner is-linked" role="alert">
@@ -1736,8 +1959,13 @@ export function EmbedStudioView({
             </div>}
 
             {!componentsV2Enabled && Object.keys(validation).length > 0 && (
-              <div className="embed-studio-validation-banner">
-                <span>Please review and fix the highlighted fields in your embed blocks.</span>
+              <div className="embed-studio-validation-banner is-linked" role="alert">
+                <span className="validation-banner-title">Required:</span>
+                <div className="embed-studio-validation-messages">
+                  {Object.entries(validation).flatMap(([blockId, errors]) => Object.entries(errors).map(([key, message]) => (
+                    <button type="button" className="embed-studio-validation-link" key={`${blockId}_${key}`} onClick={() => focusEmbedIssue(blockId, key)}>{message}</button>
+                  )))}
+                </div>
               </div>
             )}
             {((activeTab === 'embed' && focusedEmbedBlockId) || (activeTab === 'components' && (componentsV2Enabled ? focusedV2BlockId : focusedComponentRowId))) && <div className="embed-studio-help-footer"><TemplateSyntaxHelp connectedArguments={connectedTemplateArguments} desktopMode={desktopMode} /></div>}
@@ -1797,7 +2025,7 @@ export function EmbedStudioView({
 
                   {componentsV2Enabled && componentsV2Layout.map((block, index) => {
                     const issue = getV2Issue(block.id);
-                    return <div key={block.id || `v2_${index}`} className={`${previewBlockClass(block.id, 'components-v2')}${block.type === 'separator' ? ' is-separator-block' : ''}`} data-preview-block-id={block.id} data-preview-validation-target={block.id} data-preview-scope="components-v2" draggable={!desktopPointerDragFallback} onClick={(event) => { if (event.target.closest('button')) return; focusV2Block(block.id); }} onDragStart={(event) => startPreviewMove(event, 'components-v2', block.id)} onDragEnd={endPreviewMove}>{renderV2Block(block, block.id || `v2_${index}`)}{block.type !== 'container' && <PreviewRemoveButton label={block.type.replaceAll('_', ' ')} warning={issue} onWarningClick={() => focusV2Issue(issue)} onClick={() => removePreviewBlock('components-v2', block.id)} hideRemove={block.type === 'section'} />}</div>;
+                    return <div key={block.id || `v2_${index}`} className={`${previewBlockClass(block.id, 'components-v2')}${block.type === 'separator' ? ' is-separator-block' : ''}${block.type === 'section' ? ' is-v2-section-block' : ''}`} data-preview-block-id={block.id} data-preview-validation-target={block.id} data-preview-scope="components-v2" draggable={!desktopPointerDragFallback} onClick={(event) => { if (event.target.closest('button')) return; focusV2Block(block.id); }} onDragStart={(event) => startPreviewMove(event, 'components-v2', block.id)} onDragEnd={endPreviewMove}>{renderV2Block(block, block.id || `v2_${index}`)}{block.type !== 'container' && <PreviewRemoveButton label={block.type.replaceAll('_', ' ')} warning={issue} onWarningClick={() => focusV2Issue(issue)} onClick={() => removePreviewBlock('components-v2', block.id)} />}</div>;
                   })}
 
                   {!componentsV2Enabled && content ? (
@@ -1999,7 +2227,7 @@ export function EmbedStudioView({
                                     </span>
                                   )}
                                   {component.label && <span>{renderDiscordFormattedText(component.label)}</span>}
-                                  {isLink && <ExternalLink size={13} className="discord-btn-link-icon" />}
+                                  {isLink && <ExternalLink className="discord-btn-link-icon" size={14} aria-hidden="true" />}
                                 </button>
                                 <PreviewRemoveButton label="button" onClick={() => removePreviewComponent('components', sourceRow.id, originalComponent?.id, componentIndex)} />
                               </div>
@@ -2094,6 +2322,10 @@ export function EmbedStudioView({
       </section>
       {desktopPointerDrag && createPortal(<div className="studio-pointer-drag-ghost" style={{ left: `${desktopPointerDrag.clientX}px`, top: `${desktopPointerDrag.clientY}px` }}>{desktopPointerDrag.payload.kind === 'move' ? 'Move' : 'Add'} {String(desktopPointerDrag.payload.type || desktopPointerDrag.payload.scope).replaceAll('_', ' ')}</div>, document.body)}
       <Modal isOpen={discardPromptOpen} onClose={() => { setDiscardPromptOpen(false); notifyStudioSwitchCancelled(); }} title="Discard studio changes?" subtitle="These edits have not been applied to the graph." footer={<><Button variant="secondary" onClick={() => { setDiscardPromptOpen(false); notifyStudioSwitchCancelled(); }}>Keep editing</Button><Button variant="danger" onClick={onClose}>Discard changes</Button></>}><p className="close-graph-copy">Your graph stays unchanged until you choose Apply.</p></Modal>
+      <Modal isOpen={webhookModalOpen} onClose={() => webhookSending ? cancelWebhookSend() : setWebhookModalOpen(false)} title="Send to Discord webhook" subtitle="Send this message using a Discord webhook URL." initialFocusRef={webhookInputRef} footer={<><Button variant="secondary" onClick={() => webhookSending ? cancelWebhookSend() : setWebhookModalOpen(false)}>Cancel</Button><Button loading={webhookSending} disabled={!webhookUrl.trim()} onClick={sendToWebhook}>Send</Button></>}>
+        <label className="field-label"><span>Webhook URL</span><input ref={webhookInputRef} maxLength={150} disabled={webhookSending} className={`studio-field${webhookFocused ? '' : ' is-webhook-masked'}`} type="url" autoComplete="off" spellCheck="false" onFocus={() => setWebhookFocused(true)} onBlur={() => setWebhookFocused(false)} placeholder="https://discord.com/api/webhooks/..." value={webhookUrl} onChange={(event) => setWebhookUrl(event.target.value.slice(0, 150))} /></label>
+        {webhookSending && <div className="webhook-upload-progress" role="status"><span>{webhookProgress === null ? 'Sending message…' : `Uploading attachments · ${webhookProgress}%`}</span><progress max="100" value={webhookProgress ?? 0} /></div>}
+      </Modal>
       {thumbnailContextMenu && createPortal(
         <div className="canvas-context-menu embed-thumbnail-context-menu" role="menu" style={{ position: 'fixed', left: thumbnailContextMenu.x, top: thumbnailContextMenu.y, zIndex: 10000 }} onPointerDown={(event) => event.stopPropagation()}>
           <button role="menuitem" onClick={() => { window.open(thumbnailContextMenu.url, '_blank', 'noopener,noreferrer'); setThumbnailContextMenu(null); }}><ExternalLink size={14} /> Open image in browser</button>
@@ -2133,6 +2365,11 @@ export function EmbedStudioView({
           {gallery.items.length > 1 && <button type="button" className="discord-gallery-lightbox-nav is-next" aria-label="Next image" onClick={() => setGalleryViewer((current) => ({ ...current, index: (current.index + 1) % gallery.items.length }))}><ChevronRight size={26} /></button>}
         </div>, document.body);
       })()}
+      <AssetImportConfirmation
+        summary={pendingAssetImport?.summary}
+        onCancel={() => setPendingAssetImport(null)}
+        onConfirm={confirmAssetImport}
+      />
     </>
   );
 }
