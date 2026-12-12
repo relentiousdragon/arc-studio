@@ -4,7 +4,7 @@ import { getArcUiScale } from '../../core/uiScale.js';
 import { arcEvents } from '../../core/ArcEvents.js';
 import { readAppStorage, writeAppStorage } from '../../core/storage.js';
 import { onPageBlur } from '../../core/pageFocus.js';
-import { AlertCircle, AlertTriangle, AudioLines, BookmarkPlus, Braces, Calculator, ChevronDown, ChevronRight, ChevronUp, Clock3, Copy, Database, Download, File, FileCode2, FileImage, FileUp, FileVideo, FolderTree, GitCompare, GripVertical, Layers, MoreHorizontal, PackageOpen, PanelTop, Pencil, Play, Plus, Puzzle, RotateCcw, Save, Search, Sparkles, Star, ToggleLeft, ToggleRight, Trash2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, AudioLines, BookmarkPlus, Braces, Calculator, ChevronDown, ChevronRight, ChevronUp, Clock3, Copy, Database, Download, File, FileCode2, FileImage, FileUp, FileVideo, FolderTree, GitCompare, GripVertical, Layers, MoreHorizontal, PackageOpen, PanelTop, Pencil, Play, Plus, Puzzle, RotateCcw, Save, Search, ShieldCheck, Sparkles, Star, ToggleLeft, ToggleRight, Trash2, X } from 'lucide-react';
 import { BuiltInNodeDefinitions, createDefaultNodeData, getVisibleNewNodeDefinitions, isNodeDefinitionHidden, isNodeDefinitionNew, markNewNodeDefinitionsSeen } from '../nodes/nodeDefinitions.js';
 import { NodeTypeIcon } from '../nodes/NodeTypeIcon.jsx';
 import { CharacterLimit, TextInput } from '../ui/Inputs.jsx';
@@ -43,7 +43,7 @@ function readLibraryExpansion() {
 }
 
 export function GraphLibraryPanel({
-  graphs = [], graphValidationReports = new Map(), templates = [], snapshots = [], nodePrefabs = [], embedAssets = [], mediaAssets = [], graphVariables = [], graphActivity = [], definitions = BuiltInNodeDefinitions, newNodesUserKey = 'anonymous', defaultGraphId, activeGraph, openGraphIds = [], activeTabId, unsavedGraphIds = [], usageScope = 'default', desktopMode = false, canImportGraph = true, canEditGraphs = true, sidebarWidth = 320, activeSection: activeSectionProp, onActiveSectionChange, onSidebarResize, onClose, onOpenGraph, onOpenGraphReview, onImportGraph, onUseTemplate, onCreateGraph, onCreateFunction, onDeleteGraph, onDeleteGraphs, onDuplicateGraph, onRenameGraph, onSaveGraph, onSaveTemplate, onDeleteTemplate, onSetDefault, onExportGraph, onExportBot, onSetGraphEnabled, exportInProgress = false, onAddNode, onAddPrefab, onDeletePrefab, onCreateEmbed, onCreateComponentsV2, onCreateModal, onOpenEmbed, onOpenModal, onDeleteEmbed, onManageVariables, onManageMedia, onCreateSnapshot, onDeleteSnapshot, onRestoreSnapshot,
+  graphs = [], graphValidationReports = new Map(), templates = [], snapshots = [], nodePrefabs = [], embedAssets = [], mediaAssets = [], graphVariables = [], graphActivity = [], regressionTests = [], definitions = BuiltInNodeDefinitions, newNodesUserKey = 'anonymous', defaultGraphId, activeGraph, openGraphIds = [], activeTabId, unsavedGraphIds = [], usageScope = 'default', desktopMode = false, canImportGraph = true, canEditGraphs = true, sidebarWidth = 320, activeSection: activeSectionProp, onActiveSectionChange, onSidebarResize, onClose, onOpenGraph, onOpenGraphReview, onImportGraph, onUseTemplate, onCreateGraph, onCreateFunction, onDeleteGraph, onDeleteGraphs, onDuplicateGraph, onRenameGraph, onSaveGraph, onSaveTemplate, onDeleteTemplate, onSetDefault, onExportGraph, onExportBot, onSetGraphEnabled, exportInProgress = false, onAddNode, onAddPrefab, onDeletePrefab, onCreateEmbed, onCreateComponentsV2, onCreateModal, onOpenEmbed, onOpenModal, onDeleteEmbed, onManageVariables, onManageMedia, onCreateSnapshot, onDeleteSnapshot, onRestoreSnapshot,
   dockOpen = false, showFrequentlyUsed = true, shortcuts = {}, shortcutPlatform = 'windows'
 }) {
   const uiScale = getArcUiScale();
@@ -637,6 +637,21 @@ export function GraphLibraryPanel({
   }, [libraryDragEdge]);
 
   useEffect(() => {
+    const tree = libraryTreeRef.current;
+    if (!tree) return undefined;
+    const onWheel = (event) => {
+      const nativeDrag = Boolean(categoryDrag || window.__arcGraphMovePayload || window.__arcLibraryPointerDragActive && window.__arcLibraryPointerDrag?.payload?.type === 'graph-call');
+      if (!nativeDrag) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? tree.clientHeight : 1;
+      tree.scrollTop += event.deltaY * unit;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    tree.addEventListener('wheel', onWheel, { passive: false });
+    return () => tree.removeEventListener('wheel', onWheel);
+  }, [categoryDrag]);
+
+  useEffect(() => {
     if (!contextMenu) return undefined;
     const close = (event) => {
       if (event.target instanceof Node && contextMenuRef.current?.contains(event.target)) return;
@@ -740,14 +755,7 @@ export function GraphLibraryPanel({
       ].map(([id, label, Icon]) => <button key={id} role="tab" aria-selected={activeSection === id} className={activeSection === id ? 'is-active' : ''} onClick={() => setActiveSection(id)}><Icon size={13} /><span>{label}</span></button>)}
     </div>
     <label className="graph-library-search"><Search size={13} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Filter ${activeSection}`} aria-label={`Filter ${activeSection}`} /></label>
-    <div ref={libraryTreeRef} className={`graph-library-tree${['graph', 'graph-group'].includes(contextMenu?.kind) ? ' is-context-menu-open' : ''}`} role="tree" onWheel={(event) => {
-      const nativeDrag = Boolean(categoryDrag || window.__arcGraphMovePayload || window.__arcLibraryPointerDragActive && window.__arcLibraryPointerDrag?.payload?.type === 'graph-call');
-      if (!nativeDrag) return;
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? event.currentTarget.clientHeight : 1;
-      event.currentTarget.scrollTop += event.deltaY * unit;
-      event.preventDefault();
-      event.stopPropagation();
-    }} onDragOver={(event) => {
+    <div ref={libraryTreeRef} className={`graph-library-tree${['graph', 'graph-group'].includes(contextMenu?.kind) ? ' is-context-menu-open' : ''}`} role="tree" onDragOver={(event) => {
       const dragging = Boolean(categoryDrag || window.__arcGraphMovePayload);
       if (!dragging) { setLibraryDragEdge(null); return; }
       const bounds = event.currentTarget.getBoundingClientRect();
