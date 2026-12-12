@@ -421,7 +421,7 @@ function RemoteWirePreview({ peer, computePath }) {
 }
 
 export function NodeCanvas({
-  isActive = true,
+  isActive = true, projectName = '',
   nodes: suppliedNodes = [], connections: suppliedConnections = [], graphId = '', projectId = '', focusRequest = null, followRequest = null, onFollowComplete, activePulseNodeIds = [], debugStep = null, simulationOverlay = null, onClearSimulationOverlay, onDebugAction, settings = {}, isLocked = false, canvasLocked = isLocked, canWriteGraphs = true, desktopMode = false, shortcutPlatform = 'windows', authToken = '', graphName = 'Untitled graph',
   tagGroups = [], notes = [], arrows = [], transientArrows = [], currentUser = null, projectOwnerId = '', noteEditLocks = {}, nodeMoveLocks = {}, collaborationOnline = false, collaborationReady = false, collaborationMotionSupported = false, collaborationClientId = '', onRequestNoteEditLock, onReleaseNoteEditLock, onRequestNodeMoveLock, onReleaseNodeMoveLock, onNotesChange, onArrowsChange, onCanvasArrowAction, onTagGroupsChange, onRequestCreateTagGroup, onRequestEditTagGroup, onRenameNode,
   graphVariables = [], validationWarningItems = [], ignoredWarningItems = [], onSetGraphWarningIgnored, eventTemplatePaths = [], functionGraphs = [], callableGraphs = functionGraphs, appEmojis = [], mediaAssets = [], onUploadMedia, onLoadMediaContent, nodeDefinitions = BuiltInNodeDefinitions, nodeDefinitionsReady = false, onNodesChange, onConnectionsChange, onOpenPalette, onViewportCenterChange, onSelectedNodeChange, onSelectedNodeCountChange, onOpenLibrary, onOpenVariables,
@@ -2245,6 +2245,15 @@ export function NodeCanvas({
     onCollaborationAction?.({ kind: 'selection', selectedNodeIds: [], selectedNoteIds: [], selectedArrowIds: [] }, true);
   }
 
+  function disconnectSelectedNodeWires() {
+    const selectedIds = new Set(selectedNodeIds);
+    const nextConnections = connections.filter((connection) => !selectedIds.has(connection.sourceNodeId) && !selectedIds.has(connection.targetNodeId));
+    if (nextConnections.length === connections.length) return;
+    onHistoryGroupStart?.();
+    onConnectionsChange?.(nextConnections);
+    onHistoryGroupEnd?.();
+  }
+
   const selectNodes = (ids, primaryId = ids[ids.length - 1] || null, { preserveNotes = false, preserveArrows = false } = {}) => {
     const validIds = [...new Set(ids)].filter((id) => !isNodeBeingMovedByOther(id));
     setSelectedNodeIds(validIds);
@@ -2643,6 +2652,21 @@ export function NodeCanvas({
     return true;
   };
 
+  const getMarqueeNodeHitIds = (screenRect, bounds, displayScale) => {
+    const currentViewport = viewportRef.current;
+    return nodes.filter((node) => {
+      if (isNodeBeingMovedByOther(node.id)) return false;
+      const size = nodeWorldSizeCacheRef.current.sizes.get(node.id);
+      const width = size?.width || NODE_WIDTH;
+      const height = size?.height || estimateNodeCardHeight(node, getNodeDefinition(node));
+      const left = bounds.left + (currentViewport.pan.x + node.x * currentViewport.zoom) * displayScale;
+      const top = bounds.top + (currentViewport.pan.y + node.y * currentViewport.zoom) * displayScale;
+      const right = left + width * currentViewport.zoom * displayScale;
+      const bottom = top + height * currentViewport.zoom * displayScale;
+      return right >= screenRect.left && left <= screenRect.right && bottom >= screenRect.top && top <= screenRect.bottom;
+    }).map((node) => node.id);
+  };
+
   const movePointer = (event) => {
     pointerPositionRef.current = { x: event.clientX, y: event.clientY };
     if (typeof event.altKey === 'boolean' && event.altKey !== altDownRef.current) {
@@ -2805,10 +2829,7 @@ export function NodeCanvas({
           left: Math.min(start.x, event.clientX), top: Math.min(start.y, event.clientY),
           right: Math.max(start.x, event.clientX), bottom: Math.max(start.y, event.clientY)
         };
-        const hitIds = [...(containerRef.current?.querySelectorAll('[data-node-card-id]') || [])].filter((card) => {
-          const rect = card.getBoundingClientRect();
-          return rect.right >= screenRect.left && rect.left <= screenRect.right && rect.bottom >= screenRect.top && rect.top <= screenRect.bottom;
-        }).map((card) => card.dataset.nodeCardId);
+        const hitIds = getMarqueeNodeHitIds(screenRect, bounds, displayScale);
         const hitNoteIds = [...(containerRef.current?.querySelectorAll('[data-note-id]') || [])].filter((card) => {
           const rect = card.getBoundingClientRect();
           return rect.right >= screenRect.left && rect.left <= screenRect.right && rect.bottom >= screenRect.top && rect.top <= screenRect.bottom;
@@ -2956,13 +2977,19 @@ export function NodeCanvas({
       if (pending) pointerMoveHandlerRef.current?.(pending);
 
       const activeDrag = draggingNodeRef.current;
+      const activeWire = connectingWireRef.current;
       const pointer = pointerPositionRef.current;
       const container = containerRef.current;
-      const shouldEdgePan = Boolean(activeDrag?.historyStarted && !activeDrag.released || selectionStartRef.current || connectingWire);
+      const shouldEdgePan = Boolean(activeDrag?.historyStarted && !activeDrag.released || selectionStartRef.current || activeWire);
       if (shouldEdgePan && pointer && container && document.visibilityState !== 'hidden') {
         const bounds = canvasGeometryRef.current.bounds;
         const edgeSize = 56;
         const speed = 760;
+        const sidebar = document.querySelector('.project-sidebar, .graph-library-panel, .plugin-store-sidebar, .bot-settings-sidebar, .graph-variables-sidebar');
+        const sidebarBounds = sidebar?.getBoundingClientRect();
+        const visibleLeft = sidebarBounds && sidebarBounds.right > bounds.left && sidebarBounds.left <= bounds.left + edgeSize
+          ? Math.min(bounds.right, sidebarBounds.right)
+          : bounds.left;
         const axisVelocity = (position, size) => {
           if (position < edgeSize) return speed * Math.max(0, Math.min(1, (edgeSize - position) / edgeSize));
           if (position > size - edgeSize) return -speed * Math.max(0, Math.min(1, (position - (size - edgeSize)) / edgeSize));
@@ -2971,7 +2998,7 @@ export function NodeCanvas({
         const elapsed = autoPanFrameTimeRef.current ? Math.min(32, timestamp - autoPanFrameTimeRef.current) : 16;
         autoPanFrameTimeRef.current = timestamp;
         const displayScale = getCanvasDisplayScale(container);
-        const deltaPanX = axisVelocity(pointer.x - bounds.left, bounds.width) * elapsed / 1000 / displayScale;
+        const deltaPanX = axisVelocity(pointer.x - visibleLeft, bounds.right - visibleLeft) * elapsed / 1000 / displayScale;
         const deltaPanY = axisVelocity(pointer.y - bounds.top, bounds.height) * elapsed / 1000 / displayScale;
         if (deltaPanX || deltaPanY) {
           const nextPan = { x: viewportRef.current.pan.x + deltaPanX, y: viewportRef.current.pan.y + deltaPanY };
@@ -2985,14 +3012,20 @@ export function NodeCanvas({
             setDraggingNode((current) => current ? { ...current, historyStarted: true, deltaX: x - current.initialX, deltaY: y - current.initialY } : current);
           }
           if (selectionStartRef.current) {
-            const marqueeScale = viewportRef.current.zoom * displayScale;
+            const anchorDeltaX = deltaPanX * displayScale;
+            const anchorDeltaY = deltaPanY * displayScale;
+            selectionStartRef.current = {
+              ...selectionStartRef.current,
+              x: selectionStartRef.current.x + anchorDeltaX,
+              y: selectionStartRef.current.y + anchorDeltaY
+            };
             setSelectionBox((current) => current ? {
               ...current,
-              x2: current.x2 - deltaPanX * marqueeScale,
-              y2: current.y2 - deltaPanY * marqueeScale
+              x1: current.x1 + anchorDeltaX,
+              y1: current.y1 + anchorDeltaY
             } : current);
           }
-          if (connectingWire) {
+          if (activeWire) {
             const point = { x: ((pointer.x - bounds.left) / displayScale - nextPan.x) / viewportRef.current.zoom, y: ((pointer.y - bounds.top) / displayScale - nextPan.y) / viewportRef.current.zoom };
             setConnectingWire((current) => current ? { ...current, currentPos: point } : current);
           }
@@ -3204,10 +3237,7 @@ export function NodeCanvas({
       const moved = selectionBox && Math.hypot(selectionBox.x2 - selectionBox.x1, selectionBox.y2 - selectionBox.y1) > 4;
       if (moved) {
         const box = { left: Math.min(selectionBox.x1, selectionBox.x2), right: Math.max(selectionBox.x1, selectionBox.x2), top: Math.min(selectionBox.y1, selectionBox.y2), bottom: Math.max(selectionBox.y1, selectionBox.y2) };
-        const hitIds = [...(containerRef.current?.querySelectorAll('[data-node-card-id]') || [])].filter((card) => {
-          const rect = card.getBoundingClientRect();
-          return !isNodeBeingMovedByOther(card.dataset.nodeCardId) && rect.right >= box.left && rect.left <= box.right && rect.bottom >= box.top && rect.top <= box.bottom;
-        }).map((card) => card.dataset.nodeCardId);
+        const hitIds = finishBounds ? getMarqueeNodeHitIds(box, finishBounds, finishScale) : [];
         const hitNoteIds = [...(containerRef.current?.querySelectorAll('[data-note-id]') || [])].filter((card) => {
           const rect = card.getBoundingClientRect();
           return rect.right >= box.left && rect.left <= box.right && rect.bottom >= box.top && rect.top <= box.bottom;
@@ -3504,7 +3534,7 @@ export function NodeCanvas({
     if (event.button === 0 && event.altKey && event.shiftKey && !canvasLocked
       && containerRef.current?.contains(event.target)
       && !isCardHit
-      && !(event.target instanceof Element && event.target.closest('.canvas-tools, .canvas-breadcrumbs, [data-arrow-control-id]'))) {
+      && !(event.target instanceof Element && event.target.closest('.canvas-tools, .canvas-breadcrumbs, .canvas-multiselect-toolbar, [data-arrow-control-id]'))) {
       const bounds = canvasGeometryRef.current.bounds;
       const displayScale = getCanvasDisplayScale(containerRef.current);
       const point = {
@@ -3525,7 +3555,7 @@ export function NodeCanvas({
     if (event.button === 0 && (event.altKey || altDownRef.current) && !event.shiftKey && !canvasLocked
       && containerRef.current?.contains(event.target)
       && !isCardHit
-      && !(event.target instanceof Element && event.target.closest('button, input, textarea, select, .node-config, [data-arrow-control-id], .canvas-tools, .canvas-breadcrumbs'))) {
+      && !(event.target instanceof Element && event.target.closest('button, input, textarea, select, .node-config, [data-arrow-control-id], .canvas-tools, .canvas-breadcrumbs, .canvas-multiselect-toolbar'))) {
       const initialWire = findNearbyWire(event.clientX, event.clientY, 16);
       const cutIds = new Set();
       if (initialWire) {
@@ -4057,16 +4087,10 @@ export function NodeCanvas({
   const gridSize = GRID_SIZE;
   const viewportZoom = viewportRef.current.zoom;
   const gridPatternSize = gridSize * Math.max(1, Math.round(15 / (gridSize * viewportZoom)));
-  const gridDotSize = Math.max(1.2, 0.7 / viewportZoom);
-  const gridOverscan = gridPatternSize * 2;
-  const gridWorldLeft = -viewportRef.current.pan.x / viewportZoom - gridOverscan;
-  const gridWorldTop = -viewportRef.current.pan.y / viewportZoom - gridOverscan;
-  const gridViewportWidth = canvasGeometryRef.current.width || containerRef.current?.clientWidth || 0;
-  const gridViewportHeight = canvasGeometryRef.current.height || containerRef.current?.clientHeight || 0;
-  const gridWorldWidth = gridViewportWidth / viewportZoom + gridOverscan * 2;
-  const gridWorldHeight = gridViewportHeight / viewportZoom + gridOverscan * 2;
-  const gridBackgroundX = -gridWorldLeft - gridPatternSize / 2;
-  const gridBackgroundY = -gridWorldTop - gridPatternSize / 2;
+  const gridScreenSize = gridPatternSize * viewportZoom;
+  const gridDotSize = Math.max(1.2, 0.7 / viewportZoom) * viewportZoom;
+  const gridBackgroundX = ((viewportRef.current.pan.x % gridScreenSize) + gridScreenSize) % gridScreenSize;
+  const gridBackgroundY = ((viewportRef.current.pan.y % gridScreenSize) + gridScreenSize) % gridScreenSize;
   const inputConnectionByNodePin = connectionByNodePin.incoming;
   const tagGroupLayouts = useMemo(() => tagGroups.map((group) => {
     const members = nodes.filter((node) => (group.nodeIds || []).includes(node.id));
@@ -4983,6 +5007,9 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     }
   };
   const effectiveCanvasQuality = canvasQualityMode === 'auto' ? autoCanvasQuality : canvasQualityMode;
+  const toolbarSelectedNodeIds = new Set(selectedNodeIds);
+  const selectedWireCount = connections.reduce((count, connection) => count + Number(toolbarSelectedNodeIds.has(connection.sourceNodeId) || toolbarSelectedNodeIds.has(connection.targetNodeId)), 0);
+  const selectedNodeMoveLocked = selectedNodeIds.some(isNodeBeingMovedByOther);
   const canvasDebugContext = debugMode ? {
     totalNodes: nodes.length,
     renderedNodes: renderedCanvasNodes.length,
@@ -5264,14 +5291,16 @@ const previewOutput = (node, outputId, seen = new Set()) => {
         } catch {}
       }}
     >
-      {selectedNodeIds.length > 1 && <div className="canvas-mobile-selection-count" role="status" aria-live="polite">
-        <span>{selectedNodeIds.length} nodes selected</span>
-        <button type="button" aria-label="Clear node selection" onPointerDown={(event) => event.stopPropagation()} onClick={() => selectNodes([])}><X size={15} /></button>
+      {selectedNodeIds.length > 1 && !connectingWire && <div className="canvas-multiselect-toolbar" role="toolbar" aria-label="Selection actions" onPointerDown={(event) => event.stopPropagation()}>
+        <span role="status" aria-live="polite">{selectedNodeIds.length} selected</span>
+        <button type="button" aria-label={`Disconnect ${selectedWireCount} connected wires`} title={`Disconnect wires${selectedWireCount ? ` (${selectedWireCount})` : ''}`} disabled={!selectedWireCount || selectedNodeMoveLocked || isLocked || canvasLocked || !canWriteGraphs} onClick={disconnectSelectedNodeWires}><Scissors size={15} /></button>
+        <button type="button" aria-label={`Delete ${selectedNodeIds.length} selected nodes`} title="Delete selected nodes" disabled={selectedNodeMoveLocked || isLocked || canvasLocked || !canWriteGraphs} onClick={() => deleteSelectedItems(selectedNodeIds, [], false, [])}><Trash2 size={15} /></button>
+        <button type="button" aria-label="Clear node selection" title="Clear selection" onClick={() => selectNodes([])}><X size={15} /></button>
       </div>}
       {connectingWire?.clickToConnect && <div className="wire-connect-hint">Click or tap a matching socket to connect <kbd>Esc</kbd></div>}
 
+      <div className={`canvas-surface ${settings.showGrid === false ? 'is-grid-hidden' : ''}`} aria-hidden="true" style={{ '--grid-size': `${gridScreenSize}px`, '--grid-dot-size': `${gridDotSize}px`, '--grid-dot-gap': '0.2px', '--grid-x': `${gridBackgroundX}px`, '--grid-y': `${gridBackgroundY}px` }} />
       <div ref={canvasWorldRef} className="canvas-world" style={{ transform: `translate3d(${viewportRef.current.pan.x}px, ${viewportRef.current.pan.y}px, 0) scale(${viewportRef.current.zoom})` }}>
-        <div className={`canvas-surface ${settings.showGrid === false ? 'is-grid-hidden' : ''}`} aria-hidden="true" style={{ left: gridWorldLeft, top: gridWorldTop, width: gridWorldWidth, height: gridWorldHeight, '--grid-size': `${gridPatternSize}px`, '--grid-dot-size': `${gridDotSize}px`, '--grid-dot-gap': `${0.2 / viewportZoom}px`, '--grid-x': `${gridBackgroundX}px`, '--grid-y': `${gridBackgroundY}px` }} />
         {tagGroupLayouts.map((group) => <div key={group.id} className="canvas-tag-group" aria-hidden="true" style={{ left: group.left, top: group.top, width: group.width, height: group.height, '--tag-group-color': group.color }} />)}
         {remoteActions.filter((peer) => peer.action?.kind === 'selection' && peer.action.selectionRect).map((peer) => {
           const rect = peer.action.selectionRect;
@@ -5647,7 +5676,7 @@ const previewOutput = (node, outputId, seen = new Set()) => {
       })()}
 
       <nav className="canvas-breadcrumbs" aria-label="Graph path">
-        <button className="breadcrumb-library" onClick={onOpenLibrary} aria-label="Open Library" title="Library"><FolderTree size={13} /><span>Library</span></button><span>/</span>
+        <button className="breadcrumb-library" onClick={onOpenLibrary} aria-label={`Open ${projectName || 'Library'}`} title={projectName || 'Library'}><FolderTree size={13} /><span>{projectName || 'Library'}</span></button><span>/</span>
         <span className="breadcrumb-graph"><FileCode2 size={13} />{graphName}</span>
         {viewportSectionId && tagGroups.find((group) => group.id === viewportSectionId) && <><span>/</span><span className="breadcrumb-section"><i style={{ '--tag-group-color': tagGroups.find((group) => group.id === viewportSectionId)?.color || '#5865f2' }} />{tagGroups.find((group) => group.id === viewportSectionId)?.name}</span></>}
         {breadcrumbNode && <><span>/</span><span className="breadcrumb-node" title={breadcrumbNodeLabel} aria-label={`Selected node: ${breadcrumbNodeLabel}`}>{breadcrumbNodeLabel}</span></>}
