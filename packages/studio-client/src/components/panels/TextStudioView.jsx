@@ -244,7 +244,7 @@ function buildHighlightedLines(text, isJson, sourceLanguage = '') {
   });
 }
 
-export function TextStudioView({ label, contentType = '', value = '', readOnly = false, plainText = false, loading = false, loadError = '', sharedDraft, remoteCursors = [], collaborators = [], appEmojis = [], graphVariables = [], templateValuePaths = [], templateSuggestions = [], templateFunctions = [], connectedTemplateArguments = [], templatePreviewValues = {}, maxLength, desktopMode = false, requestConfirmation, onApply, onClose, onDraftChange, onCursorChange }) {
+export function TextStudioView({ label, contentType = '', value = '', readOnly = false, plainText = false, standaloneTab = false, loading = false, loadError = '', sharedDraft, remoteCursors = [], collaborators = [], appEmojis = [], graphVariables = [], templateValuePaths = [], templateSuggestions = [], templateFunctions = [], connectedTemplateArguments = [], templatePreviewValues = {}, maxLength, desktopMode = false, requestConfirmation, onApply, onClose, onDraftChange, onCursorChange }) {
   const [draft, setDraft] = useState(String(value ?? ''));
   const [cursorOffset, setCursorOffset] = useState(0);
   const [activePane, setActivePane] = useState('editor');
@@ -589,7 +589,7 @@ export function TextStudioView({ label, contentType = '', value = '', readOnly =
 
   return <section className="discord-text-studio" aria-label={`Edit ${label}`}>
     <header className="discord-text-studio-header">
-      <button type="button" className="discord-text-studio-back" onClick={close}><ArrowLeft size={15} /><span>Back</span></button>
+      {!standaloneTab && <button type="button" className="discord-text-studio-back" onClick={close}><ArrowLeft size={15} /><span>Back</span></button>}
       <div className="discord-text-studio-title"><div><strong>Text editor</strong>{readOnly && <span className="read-only-badge">Locked (Read only)</span>}</div>
         {!plainText && <div className="discord-text-studio-tabs" role="tablist" aria-label="Text editor panes">
           <button type="button" role="tab" aria-selected={activePane === 'editor'} className={activePane === 'editor' ? 'is-active' : ''} onClick={() => { setActivePane('editor'); requestAnimationFrame(() => editorRef.current?.focus()); }}>Editor</button>
