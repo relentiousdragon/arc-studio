@@ -11,6 +11,7 @@ export function NodePalette({ isOpen, onClose, onSelectNode, pluginDefinitionsRe
   const [newNodesRevision, setNewNodesRevision] = useState(0);
   const inputRef = useRef(null);
   const resultsRef = useRef(null);
+  const categoryRowRef = useRef(null);
   const categories = ['All', ...new Set([...Object.values(NodeCategories), ...definitions.map((node) => node.category).filter(Boolean)])];
   const newNodes = useMemo(() => getVisibleNewNodeDefinitions(definitions, newNodesUserKey), [definitions, newNodesUserKey, newNodesRevision, pluginDefinitionsRevision]);
   const showNewSection = !query.trim() && selectedCategory === 'All' && newNodes.length > 0;
@@ -56,6 +57,18 @@ export function NodePalette({ isOpen, onClose, onSelectNode, pluginDefinitionsRe
   }, [isOpen, navigableNodes, activeIndex, onClose, onSelectNode]);
 
   useEffect(() => {
+    const row = categoryRowRef.current;
+    if (!row) return undefined;
+    const onWheel = (event) => {
+      if (!event.deltaY || row.scrollWidth <= row.clientWidth) return;
+      event.preventDefault();
+      row.scrollLeft += event.deltaY;
+    };
+    row.addEventListener('wheel', onWheel, { passive: false });
+    return () => row.removeEventListener('wheel', onWheel);
+  }, [isOpen]);
+
+  useEffect(() => {
     if (!isOpen) return;
     const option = resultsRef.current?.querySelectorAll('[role="option"]')[activeIndex];
     option?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -71,11 +84,7 @@ export function NodePalette({ isOpen, onClose, onSelectNode, pluginDefinitionsRe
           <input ref={inputRef} value={query} onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }} placeholder="Find a node…" aria-label="Search nodes" />
           <button className="icon-button compact" onClick={onClose} aria-label="Close node palette"><X size={16} /></button>
         </div>
-        <div className="palette-category-row" role="tablist" aria-label="Node categories" onWheel={(event) => {
-          if (!event.deltaY || event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
-          event.preventDefault();
-          event.currentTarget.scrollLeft += event.deltaY;
-        }}>
+        <div ref={categoryRowRef} className="palette-category-row" role="tablist" aria-label="Node categories">
           {categories.map((category) => <button key={category} role="tab" aria-selected={selectedCategory === category} className={selectedCategory === category ? 'is-active' : ''} onClick={() => { setSelectedCategory(category); setActiveIndex(0); }}>{category}</button>)}
         </div>
       <div ref={resultsRef} className="palette-results" role="listbox">
