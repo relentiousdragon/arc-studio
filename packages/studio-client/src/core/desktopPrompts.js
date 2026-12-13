@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { readAppStorage } from './storage.js';
 
 const activeDesktopPromptLabels = new Set();
 //
@@ -8,10 +9,8 @@ export function isDesktopPromptActive(label) {
 }
 
 function currentPromptThemeChoice() {
-  try {
-    const saved = localStorage.getItem('arc_theme');
-    if (saved === 'light' || saved === 'dark') return saved;
-  } catch {}
+  const saved = readAppStorage('arc_theme');
+  if (saved === 'light' || saved === 'dark') return saved;
   return 'system';
 }
 
@@ -19,6 +18,10 @@ function currentPromptTheme() {
   const choice = currentPromptThemeChoice();
   if (choice !== 'system') return choice;
   return globalThis.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+function currentPromptColorTheme() {
+  return readAppStorage('arc_color_theme', 'default') || 'default';
 }
 
 export async function closeDesktopPrompts() {
@@ -51,6 +54,7 @@ export async function showDesktopPrompt(prompt) {
       },
       themeChoice: prompt.themeChoice || currentPromptThemeChoice(),
       theme: prompt.theme || currentPromptTheme(),
+      colorTheme: prompt.colorTheme || currentPromptColorTheme(),
       releaseChannel: prompt.releaseChannel || window.__ARC_STUDIO_CONFIG__?.releaseChannel || 'stable'
     } });
     return await response;
