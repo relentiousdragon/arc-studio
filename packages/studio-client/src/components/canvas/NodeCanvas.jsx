@@ -1041,7 +1041,9 @@ export function NodeCanvas({
   const rightPanOriginRef = useRef(null);
   const collaborationCursorRef = useRef(null);
   const socketRevealHoverRef = useRef(null);
+  const dismissCanvasTooltip = () => window.dispatchEvent(new Event('arc:canvas-viewport-change'));
   const applyPanDuringGesture = (nextPan) => {
+    if (nextPan.x !== viewportRef.current.pan.x || nextPan.y !== viewportRef.current.pan.y) dismissCanvasTooltip();
     viewportRef.current = { ...viewportRef.current, pan: nextPan };
     setPan(nextPan);
   };
@@ -1073,6 +1075,7 @@ export function NodeCanvas({
     const current = viewportRef.current;
     const nextZoom = clamp(current.zoom * Math.exp(-(deltaY / displayScale) * 0.006), 0.25, 2.5);
     if (nextZoom === current.zoom) return;
+    dismissCanvasTooltip();
     const nextPan = {
       x: cursorX - ((cursorX - current.pan.x) / current.zoom) * nextZoom,
       y: cursorY - ((cursorY - current.pan.y) / current.zoom) * nextZoom
@@ -1120,6 +1123,7 @@ export function NodeCanvas({
     const current = viewportRef.current;
     const nextZoom = clamp(requestedZoom, 0.25, 2.5);
     if (nextZoom === current.zoom) return;
+    dismissCanvasTooltip();
     const nextPan = {
       x: cursorX - ((cursorX - current.pan.x) / current.zoom) * nextZoom,
       y: cursorY - ((cursorY - current.pan.y) / current.zoom) * nextZoom
@@ -1180,12 +1184,26 @@ export function NodeCanvas({
   const altDownRef = useRef(false);
   const wireCutDragRef = useRef(null);
   const suppressWireClickUntilRef = useRef(0);
-  const cancelConnectingWire = useCallback(() => {
+  const cancelConnectingWire = useCallback(({ restoreOriginal = true } = {}) => {
     suppressWireClickUntilRef.current = Date.now() + 400;
     const current = connectingWireRef.current;
-    if (current?.originalConnection && !current.clickToConnect) onConnectionsChange?.([...connections.filter((item) => item.id !== current.originalConnection.id), current.originalConnection]);
+    connectingWireRef.current = null;
+    if (restoreOriginal && current?.originalConnection && !current.clickToConnect) onConnectionsChange?.([...connections.filter((item) => item.id !== current.originalConnection.id), current.originalConnection]);
     setConnectingWire(null);
-  }, [connections, onConnectionsChange]);
+    if (current) onCollaborationAction?.({ kind: 'cursor', cursor: current.currentPos, mode: 'move', selectedNodeIds }, true);
+  }, [connections, onConnectionsChange, onCollaborationAction, selectedNodeIds]);
+  useEffect(() => {
+    const active = connectingWireRef.current;
+    const pending = pendingPinDragRef.current;
+    if (pending && !nodes.some((node) => node.id === pending.nodeId)) {
+      pendingPinDragRef.current = null;
+      setPendingPinDragNodeId(null);
+    }
+    if (!active) return;
+    const missingNodeIds = [active.nodeId, active.originalConnection?.sourceNodeId, active.originalConnection?.targetNodeId]
+      .filter((id) => id && !nodes.some((node) => node.id === id));
+    if (missingNodeIds.length) cancelConnectingWire({ restoreOriginal: false });
+  }, [cancelConnectingWire, nodes]);
   const snapToGrid = settings.snapToGrid ?? true;
   const wireStyle = settings.wireStyle || 'bezier';
   const automaticWireIndexThreshold = canvasQualityMode === 'fast'
@@ -1466,15 +1484,32 @@ export function NodeCanvas({
     if (!isActive) return undefined;
     const container = containerRef.current;
     if (!container) return undefined;
+    const cancelPendingWheelPan = () => {
+      if (wheelPanFrameRef.current) window.cancelAnimationFrame(wheelPanFrameRef.current);
+      wheelPanFrameRef.current = 0;
+      wheelPanDeltaRef.current = { x: 0, y: 0 };
+      window.clearTimeout(wheelPanTimerRef.current);
+      wheelPanTimerRef.current = 0;
+      wheelPanGestureActiveRef.current = false;
+      setIsWheelPanning(false);
+    };
+    const onDockScrollClose = () => {
+      if (performance.now() < Number(window.__arcDockScrollClosePanGuardUntil || 0)) {
+        cancelPendingWheelPan();
+      }
+    };
+    const releaseDockClosePanPauseOnPointerMove = () => {
+      if (performance.now() < Number(window.__arcDockScrollClosePanGuardUntil || 0)) {
+        window.__arcDockScrollClosePanGuardUntil = 0;
+      }
+    };
+    window.addEventListener('arc:dock-scroll-closed-by-scroll', onDockScrollClose);
+    window.addEventListener('pointermove', releaseDockClosePanPauseOnPointerMove, { passive: true });
     const onWheel = (event) => {
       const continueCanvasPan = wheelPanGestureActiveRef.current
         && !event.ctrlKey
         && !event.metaKey
         && !(settings.zoomCanvasWithScroll && !event.shiftKey);
-      if (Date.now() < Number(window.__arcDockWheelGuardUntil || 0)) {
-        event.preventDefault();
-        return;
-      }
       const menuOpen = Boolean(document.querySelector('.canvas-context-menu, .arc-dropdown.is-open'));
       if (menuOpen && !continueCanvasPan) {
         if (event.target instanceof Element && event.target.closest('.arc-dropdown')) return;
@@ -1523,6 +1558,8 @@ export function NodeCanvas({
       if (event.ctrlKey || event.metaKey || zoomWithWheel) {
         flushPendingWheelPan();
         scheduleWheelZoomPreview(event);
+      } else if (performance.now() < Number(window.__arcDockScrollClosePanGuardUntil || 0)) {
+        cancelPendingWheelPan();
       } else if (event.shiftKey) {
         commitWheelZoomPreview();
         wheelPanGestureActiveRef.current = true;
@@ -1534,6 +1571,7 @@ export function NodeCanvas({
           wheelPanDeltaRef.current = { x: 0, y: 0 };
           const current = viewportRef.current.pan;
           const nextPan = { x: current.x - delta.x, y: current.y - delta.y };
+          dismissCanvasTooltip();
           viewportRef.current = { ...viewportRef.current, pan: nextPan };
           setPan(nextPan);
           setIsWheelPanning(true);
@@ -1555,6 +1593,7 @@ export function NodeCanvas({
           wheelPanDeltaRef.current = { x: 0, y: 0 };
           const current = viewportRef.current.pan;
           const nextPan = { x: current.x - delta.x, y: current.y - delta.y };
+          dismissCanvasTooltip();
           viewportRef.current = { ...viewportRef.current, pan: nextPan };
           setPan(nextPan);
           setIsWheelPanning(true);
@@ -1569,6 +1608,8 @@ export function NodeCanvas({
     container.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       container.removeEventListener('wheel', onWheel);
+      window.removeEventListener('arc:dock-scroll-closed-by-scroll', onDockScrollClose);
+      window.removeEventListener('pointermove', releaseDockClosePanPauseOnPointerMove);
       commitWheelZoomPreview();
       window.clearTimeout(wheelPanTimerRef.current);
       window.clearTimeout(wheelZoomTimerRef.current);
@@ -2192,6 +2233,15 @@ export function NodeCanvas({
 
   function deleteNode(nodeId) {
     if (isNodeBeingMovedByOther(nodeId)) return;
+    const activeWire = connectingWireRef.current;
+    if (activeWire?.nodeId === nodeId || activeWire?.originalConnection?.sourceNodeId === nodeId || activeWire?.originalConnection?.targetNodeId === nodeId) {
+      cancelConnectingWire({ restoreOriginal: false });
+    }
+    if (pendingPinDragRef.current?.nodeId === nodeId) {
+      pendingPinDragRef.current = null;
+      setPendingPinDragNodeId(null);
+    }
+    pinDoubleClickRef.current = null;
     onHistoryGroupStart?.();
     onNodesChange?.(nodes.filter((node) => node.id !== nodeId));
     onConnectionsChange?.(connections.filter((connection) => connection.sourceNodeId !== nodeId && connection.targetNodeId !== nodeId));
@@ -2219,6 +2269,16 @@ export function NodeCanvas({
       return;
     }
     if (!uniqueNodeIds.length && !removableNoteIds.length && !removableArrowIds.length) return;
+    const removedNodeIds = new Set(uniqueNodeIds);
+    const activeWire = connectingWireRef.current;
+    if (activeWire && [activeWire.nodeId, activeWire.originalConnection?.sourceNodeId, activeWire.originalConnection?.targetNodeId].some((id) => removedNodeIds.has(id))) {
+      cancelConnectingWire({ restoreOriginal: false });
+    }
+    if (pendingPinDragRef.current && removedNodeIds.has(pendingPinDragRef.current.nodeId)) {
+      pendingPinDragRef.current = null;
+      setPendingPinDragNodeId(null);
+    }
+    pinDoubleClickRef.current = null;
     if (uniqueNodeIds.length || removableNoteIds.length || removableArrowIds.some((id) => canvasArrows.find((arrow) => arrow.id === id)?.locked)) onHistoryGroupStart?.();
     if (uniqueNodeIds.length) {
       const ids = new Set(uniqueNodeIds);
@@ -5167,6 +5227,7 @@ const previewOutput = (node, outputId, seen = new Set()) => {
       data-canvas-active={isActive ? 'true' : 'false'}
       data-performance={performanceReduced ? 'reduced' : 'normal'}
       data-canvas-quality={effectiveCanvasQuality}
+      data-theme-node-outline={settings.themeColorNodeOutlines === true ? 'true' : undefined}
       data-canvas-locked={isLocked ? 'true' : 'false'}
       data-hovered-wire={hoveredWireId ? 'true' : undefined}
       data-pin-descriptions={settings.pinDescriptionsAlways || shiftHeld ? 'true' : undefined}
