@@ -145,6 +145,7 @@ export function TooltipLayer() {
     document.addEventListener('pointercancel', onPointerUp, true);
     document.addEventListener('focusin', onFocusIn, true);
     document.addEventListener('focusout', onFocusOut, true);
+    window.addEventListener('arc:canvas-viewport-change', clear);
     const removePageBlurListener = onPageBlur(clear);
     return () => {
       observer.disconnect();
@@ -158,6 +159,7 @@ export function TooltipLayer() {
       document.removeEventListener('pointercancel', onPointerUp, true);
       document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('focusout', onFocusOut, true);
+      window.removeEventListener('arc:canvas-viewport-change', clear);
     };
   }, []);
 
