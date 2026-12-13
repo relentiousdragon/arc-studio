@@ -11,9 +11,9 @@ import { notifyStudioSwitchCancelled, useStudioDiscardConfirmation, useStudioEsc
 import { getJsonIssues } from '../../core/jsonDiagnostics.js';
 import { replaceNullTemplateValues } from '../../core/templatePreview.js';
 import { getTextLanguage } from '../ui/mediaTypes.js';
+import { highlightMarkdownSourceLine } from './MarkdownSourceView.jsx';
 
 const CODE_TOKENS = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*.*?\*\/|\/\/.*|--.*|\b\d+(?:\.\d+)?\b|\b(?:const|let|var|function|return|if|else|elif|for|while|class|new|this|import|from|export|default|async|await|try|catch|throw|true|false|null|undefined|None|True|False|def|print|pass|lambda|fn|mut|impl|struct|enum|pub|use|mod|match|self|package|func|defer|chan|range|go|select|void|int|String|boolean|char|long|short|float|double|static|public|private|protected|interface|type|extends|implements|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|CREATE|TABLE|AS|AND|OR|NOT)\b|\b[A-Za-z_$][\w$]*(?=\s*\()|[{}()[\],.;:]|[=+*/<>!-]+)/gi;
-const MARKDOWN_TOKENS = /(`[^`]*`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\|\|[^|]+\|\||\*[^*]+\*|_[^_]+_|https?:\/\/[^\s]+)/g;
 const JSON_TOKENS = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b|[{}\[\],:]/g;
 const MARKUP_TOKENS = /<!--[\s\S]*?-->|<\/?[A-Za-z][\w:.-]*|\/?>|[A-Za-z_:][\w:.-]*(?=\s*=)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|=|&(?:#[\da-f]+|#\d+|[A-Za-z][\w]+);/gi;
 const CSS_TOKENS = /\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#[\da-f]{3,8}\b|@[A-Za-z_-][\w-]*|\b\d+(?:\.\d+)?(?:%|[A-Za-z]+)?\b|[A-Za-z_-][\w-]*|[{}()[\]:;,]/gi;
@@ -185,38 +185,13 @@ function highlightCode(line, language) {
   return tokens.length ? tokens : ' ';
 }
 
-function highlightMarkdown(line) {
-  const trimmed = line.trimStart();
-  let lineClass = '';
-  if (/^#{1,6}\s/.test(trimmed)) lineClass = 'syntax-heading';
-  else if (/^>\s?/.test(trimmed)) lineClass = 'syntax-quote';
-  else if (/^(?:[-*+]\s|\d+\.\s)/.test(trimmed)) lineClass = 'syntax-list';
-  else if (/^-#\s/.test(trimmed)) lineClass = 'syntax-subtext';
-  const tokens = [];
-  let cursor = 0;
-  for (const match of line.matchAll(MARKDOWN_TOKENS)) {
-    const token = match[0];
-    const start = match.index ?? cursor;
-    if (start > cursor) tokens.push(line.slice(cursor, start));
-    const type = token.startsWith('`') ? 'inline-code'
-      : token.startsWith('**') || token.startsWith('__') ? 'strong'
-        : token.startsWith('~~') ? 'strikethrough'
-          : token.startsWith('||') ? 'spoiler'
-            : token.startsWith('http') ? 'link' : 'emphasis';
-    tokens.push(<span key={`${start}-${token}`} className={`syntax-${type}`}>{token}</span>);
-    cursor = start + token.length;
-  }
-  if (cursor < line.length) tokens.push(line.slice(cursor));
-  return <span className={lineClass}>{tokens.length ? tokens : line || ' '}</span>;
-}
-
 function highlightSourceLine(line, language) {
   if (language === 'json' || language === 'jsonl') return highlightJson(line);
   if (language === 'html' || language === 'xml') return highlightMarkup(line);
   if (language === 'css') return highlightCss(line);
   if (language === 'yaml' || language === 'toml' || language === 'ini') return highlightConfig(line);
   if (language === 'csv') return highlightCsv(line);
-  if (language === 'markdown') return highlightMarkdown(line);
+  if (language === 'markdown') return highlightMarkdownSourceLine(line);
   return highlightCode(line, language);
 }
 
@@ -238,18 +213,18 @@ function buildHighlightedLines(text, isJson, sourceLanguage = '') {
     }
     const detectedLanguage = sourceLanguage || (isJson ? 'json' : '');
     return {
-      content: inFence ? highlightSourceLine(line, language) : detectedLanguage ? highlightSourceLine(line, detectedLanguage) : highlightMarkdown(line),
+      content: inFence ? highlightSourceLine(line, language) : detectedLanguage ? highlightSourceLine(line, detectedLanguage) : highlightMarkdownSourceLine(line),
       isCode: inFence || Boolean(detectedLanguage)
     };
   });
 }
 
-export function TextStudioView({ label, contentType = '', value = '', readOnly = false, plainText = false, standaloneTab = false, loading = false, loadError = '', sharedDraft, remoteCursors = [], collaborators = [], appEmojis = [], graphVariables = [], templateValuePaths = [], templateSuggestions = [], templateFunctions = [], connectedTemplateArguments = [], templatePreviewValues = {}, maxLength, desktopMode = false, requestConfirmation, onApply, onClose, onDraftChange, onCursorChange }) {
+export function TextStudioView({ label, contentType = '', value = '', readOnly = false, plainText = false, standaloneTab = false, loading = false, loadError = '', sharedDraft, remoteCursors = [], collaborators = [], appEmojis = [], graphVariables = [], templateValuePaths = [], templateSuggestions = [], templateFunctions = [], connectedTemplateArguments = [], templatePreviewValues = {}, maxLength, desktopMode = false, requestConfirmation, initialViewState = null, onViewStateChange, onApply, onClose, onDraftChange, onCursorChange }) {
   const [draft, setDraft] = useState(String(value ?? ''));
-  const [cursorOffset, setCursorOffset] = useState(0);
-  const [activePane, setActivePane] = useState('editor');
-  const [scrollMetrics, setScrollMetrics] = useState({ top: 0, height: 0, view: 0 });
-  const [previewScrollMetrics, setPreviewScrollMetrics] = useState({ top: 0, height: 0, view: 0 });
+  const [cursorOffset, setCursorOffset] = useState(initialViewState?.cursorOffset || 0);
+  const [activePane, setActivePane] = useState(initialViewState?.activePane || 'editor');
+  const [scrollMetrics, setScrollMetrics] = useState({ top: Number(initialViewState?.scrollTop) || 0, height: 0, view: 0 });
+  const [previewScrollMetrics, setPreviewScrollMetrics] = useState({ top: Number(initialViewState?.previewScrollTop) || 0, height: 0, view: 0 });
   const [discardPromptOpen, setDiscardPromptOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -267,6 +242,27 @@ export function TextStudioView({ label, contentType = '', value = '', readOnly =
   const searchLayerRef = useRef(null);
   const remoteCaretLayerRef = useRef(null);
   const previewScrollRef = useRef(null);
+  useEffect(() => {
+    onViewStateChange?.({ cursorOffset, activePane, scrollTop: scrollMetrics.top, previewScrollTop: previewScrollMetrics.top });
+  }, [activePane, cursorOffset, onViewStateChange, previewScrollMetrics.top, scrollMetrics.top]);
+  useEffect(() => {
+    if (!initialViewState) return undefined;
+    const frame = requestAnimationFrame(() => {
+      if (activePane === 'editor') {
+        const editor = editorRef.current;
+        if (editor) {
+          const offset = Math.max(0, Math.min(Number(initialViewState.cursorOffset) || 0, editor.value.length));
+          editor.focus();
+          editor.setSelectionRange(offset, offset);
+          editor.scrollTop = Math.max(0, Number(initialViewState.scrollTop) || 0);
+          setCursorOffset(offset);
+        }
+      } else if (previewScrollRef.current) {
+        previewScrollRef.current.scrollTop = Math.max(0, Number(initialViewState.previewScrollTop) || 0);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const lines = useMemo(() => draft.split('\n'), [draft]);
   const lineStarts = useMemo(() => {
     let offset = 0;
