@@ -5,6 +5,7 @@ export const DEFAULT_SHORTCUTS = {
   switchTabPrevious: 'ctrl+shift+tab',
   closeTab: 'mod+w',
   connectGateway: 'f5',
+  cycleTheme: 'f7',
   renameNode: 'mod+r',
   reloadStudio: 'mod+shift+r',
   toggleConsole: 'mod+shift+j',
