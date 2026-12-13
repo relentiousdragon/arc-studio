@@ -50,6 +50,7 @@ export function SplashScreen({
   needsSetup = false,
   needsProjectOnboarding = false,
   theme = 'dark',
+  colorTheme = 'default',
   onToggleTheme,
   onAuthComplete,
   workspaceMode = 'local',
@@ -856,10 +857,11 @@ export function SplashScreen({
   const desktopPasskeyAvailable = desktopMode && workspaceMode === 'remote' && workspaceSupportsPasskeys && isDesktopPasskeyAvailable();
   const showPasskeySignIn = !needsSetup && !passwordChangeSession && (webPasskeyAvailable || desktopPasskeyAvailable);
   const showRememberedUserCard = Boolean(rememberedProfile) && !needsSetup && !(desktopMode && workspaceMode === 'local');
+  const staticRetroLightGrid = theme === 'light' && colorTheme === 'retro';
 
   return (
-    <main className={`auth-screen ${desktopMode ? 'is-desktop' : ''}`} data-release-channel={releaseChannel} data-initial-setup={needsSetup ? 'true' : undefined} data-low-power={lowPower ? 'true' : undefined} data-server-error={desktopServerError ? 'true' : undefined}>
-      <AuthGridCanvas reducedMotion={reducedMotion} ambientHotspots={!desktopServerError} />
+    <main className={`auth-screen ${desktopMode ? 'is-desktop' : ''}`} data-theme={theme} data-color-theme={colorTheme} data-release-channel={releaseChannel} data-initial-setup={needsSetup ? 'true' : undefined} data-low-power={lowPower ? 'true' : undefined} data-server-error={desktopServerError ? 'true' : undefined}>
+      <AuthGridCanvas reducedMotion={reducedMotion} ambientHotspots={!desktopServerError && !staticRetroLightGrid} staticGrid={staticRetroLightGrid} />
       {fall && seasonalEffectsEnabled && !reducedMotion && (
         <FallingLeaves
           fullScreen
