@@ -9,9 +9,11 @@ import { arcEvents } from '../../core/ArcEvents.js';
 import { requestDesktopNotificationPermission } from '../../core/desktopNotifications.js';
 import { DEFAULT_SHORTCUTS, formatShortcut, getDefaultShortcut, getShortcutReservation, normalizeShortcutBinding, shortcutFromEvent } from '../../core/shortcuts.js';
 import { apiUrl } from '../../core/api.js';
+import { THEME_PRESETS, getThemeVisualEffects, normalizeThemePreset } from '../../core/themeEngine.js';
 import studioPackage from '../../../package.json';
 import chezcordPackage from '../../../../chezcord/package.json';
 import thirdPartyNotices from '../../../../../THIRD_PARTY_NOTICES.md?raw';
+import { MarkdownSourceView } from '../panels/MarkdownSourceView.jsx';
 //
 const tabs = [
   { id: 'canvas', label: 'Canvas' },
@@ -30,6 +32,7 @@ const shortcutActions = [
   ['switchTabPrevious', 'Previous graph tab'],
   ['closeTab', 'Close active graph tab'],
   ['connectGateway', 'Connect / disconnect gateway'],
+  ['cycleTheme', 'Cycle color palette'],
   ['renameNode', 'Rename selected node'],
   ['reloadStudio', 'Reload ARC Studio'],
   ['toggleConsole', 'Toggle server console'],
@@ -63,7 +66,7 @@ function openDiscordInvite() {
   window.open(DISCORD_INVITE_URL, '_blank', 'noopener,noreferrer');
 }
 
-export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSettings, onAutoLayout, onExportGraph, onResetLocalData, themeChoice = 'system', onThemeChange, desktopMode = false, hideWindowClose = false, nativeWindow = false, initialTab = 'canvas', aboutOnly = false, localWorkspace = false, externalWorkspace = false, passkeysSupported = false, canResetLocalWorkspace = false, canManageClientAccess = false, platform = '', appUpdate = null, serverUpdate = null, stableUpdateReady = null, downloadedUpdateReady = null, updateInstalling = false, checkingForUpdates = false, updateCheckCooldownUntil: externalUpdateCheckCooldownUntil = 0, updateCheckError = '', releaseChannel = 'stable', onOpenStudioUpdate, onCheckForUpdates, networkOnline = true, authToken = '', activeProjectId = '', workspaceOrigin = '', canManageLogRetention = false, canManageActivityWebhook = false, idleDisconnectMinutes = 15, canManageIdleDisconnect = false, onSetIdleDisconnectMinutes }) {
+export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSettings, onAutoLayout, onExportGraph, onResetLocalData, themeChoice = 'system', appearanceMode = 'dark', onThemeChange, colorTheme = 'default', onColorThemeChange, desktopMode = false, hideWindowClose = false, nativeWindow = false, initialTab = 'canvas', aboutOnly = false, localWorkspace = false, externalWorkspace = false, passkeysSupported = false, canResetLocalWorkspace = false, canManageClientAccess = false, platform = '', appUpdate = null, serverUpdate = null, stableUpdateReady = null, downloadedUpdateReady = null, updateInstalling = false, checkingForUpdates = false, updateCheckCooldownUntil: externalUpdateCheckCooldownUntil = 0, updateCheckError = '', releaseChannel = 'stable', onOpenStudioUpdate, onCheckForUpdates, networkOnline = true, authToken = '', activeProjectId = '', workspaceOrigin = '', canManageLogRetention = false, canManageActivityWebhook = false, idleDisconnectMinutes = 15, canManageIdleDisconnect = false, onSetIdleDisconnectMinutes }) {
   const [activeTab, setActiveTab] = useState(() => tabs.some((tab) => tab.id === initialTab) ? initialTab : 'canvas');
   const [recording, setRecording] = useState(null);
   const [shortcutCaptureError, setShortcutCaptureError] = useState('');
@@ -308,7 +311,36 @@ export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSetting
 
     {activeTab === 'interface' && <div className="settings-section settings-tab-content">
       <div className="settings-section-heading"><span>Appearance and interaction</span></div>
-      <SelectInput label="Color theme" value={themeChoice} options={[{ value: 'system', label: 'Use system setting' }, { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }]} onChange={onThemeChange} />
+      <SelectInput label="Appearance" value={themeChoice} options={[{ value: 'system', label: 'Use system setting' }, { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }]} onChange={onThemeChange} />
+      <div className="theme-preset-setting">
+        <div className="theme-preset-heading"><strong>Color palette</strong></div>
+        <div className="theme-preset-grid" role="radiogroup" aria-label="Color palette">
+          {THEME_PRESETS.map((preset) => {
+            const selected = normalizeThemePreset(colorTheme) === preset.id;
+            const isLightPreview = appearanceMode === 'light';
+            const swatches = preset.id === 'default'
+              ? isLightPreview
+                ? ['#f1f3f5', '#ffffff', releaseChannel === 'nightly' ? '#7350c8' : '#367fb4']
+                : ['#14171b', '#20242a', releaseChannel === 'nightly' ? '#b39aff' : '#70b9e8']
+              : isLightPreview ? preset.lightSwatches : preset.swatches;
+            return <button
+              key={preset.id}
+              type="button"
+              className={`theme-preset-card${selected ? ' is-selected' : ''}`}
+              role="radio"
+              aria-checked={selected}
+              aria-label={preset.label}
+              style={{ '--theme-swatch-page': swatches[0], '--theme-swatch-surface': swatches[1], '--theme-swatch-accent': swatches[2] }}
+              onClick={() => onColorThemeChange?.(preset.id)}
+            >
+              <span className="theme-preset-preview" aria-hidden="true"><i /><i /><b /></span>
+              <span className="theme-preset-card-copy"><strong>{preset.label}</strong></span>
+            </button>;
+          })}
+        </div>
+      </div>
+      <Toggle label="Theme color for selected node outlines" description="Use the active palette accent instead of each node type color." checked={settings.themeColorNodeOutlines === true} onChange={(value) => update('themeColorNodeOutlines', value)} />
+      {getThemeVisualEffects(colorTheme)?.cursorTrail && <Toggle label="Kawaii cursor trail" description="Leave a sparkle trail as you move the pointer ^_^" checked={settings.themeCursorTrail !== false} onChange={(value) => update('themeCursorTrail', value)} />}
       <Toggle label="Interface sounds" description="Play subtle sounds for controls and notifications" checked={settings.uiSounds ?? false} onChange={(value) => update('uiSounds', value)} />
       <Toggle label="Resize dock while scrolling" description="Scroll down on the dock to open and expand it. Scroll back up to collapse and close it." checked={settings.autoResizeDockOnScroll !== false} onChange={(value) => update('autoResizeDockOnScroll', value)} />
       <Toggle label="Frequently used library items" description="Show frequently used graphs and nodes in the Library." checked={settings.showFrequentlyUsedLibraryItems !== false} onChange={(value) => update('showFrequentlyUsedLibraryItems', value)} />
@@ -491,7 +523,7 @@ export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSetting
       </button>
       <details className="settings-about-notices">
         <summary>Third party notices included in this app</summary>
-        <pre>{thirdPartyNotices}</pre>
+        <MarkdownSourceView value={thirdPartyNotices} label="Third party notices Markdown source" />
       </details>
       {desktopMode && !aboutOnly && <section className="settings-about-section settings-about-local-data" aria-labelledby="about-local-data-heading">
         <h3 id="about-local-data-heading">Local data</h3>
