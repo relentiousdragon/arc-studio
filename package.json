@@ -14,6 +14,7 @@
   "type": "module",
   "scripts": {
     "sync:version": "node scripts/sync-version.mjs",
+    "generate:third-party-notices": "node scripts/generate-third-party-notices.mjs",
     "start": "npm run start --workspace=packages/studio-server",
     "start:server": "npm run start:server --workspace=packages/studio-server",
     "dev:server": "npm run dev --workspace=packages/studio-server",
