@@ -4,6 +4,7 @@ import { AlertTriangle, Bot, Braces, ChevronLeft, FileText, FolderTree, Globe2, 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, emitTo } from '@tauri-apps/api/event';
 import { apiUrl } from '../../core/api.js';
+import { applyThemePreset, normalizeThemePreset } from '../../core/themeEngine.js';
 import { suggestAvailableProjectName } from '../../core/projectNames.js';
 import { EditorSettingsModal } from '../modals/EditorSettingsModal.jsx';
 import { BotSettingsModal } from '../modals/BotSettingsModal.jsx';
@@ -202,6 +203,7 @@ function CreateProjectPrompt({ prompt, complete, callParent }) {
 function DesktopSettingsPrompt({ prompt, complete, callParent }) {
   const [settings, setSettings] = useState(prompt.settings || {});
   const [themeChoice, setThemeChoice] = useState(prompt.themeChoice || 'system');
+  const [colorTheme, setColorTheme] = useState(() => normalizeThemePreset(prompt.colorTheme));
   const [systemTheme, setSystemTheme] = useState(prompt.theme || readTheme());
   const [checkingForUpdates, setCheckingForUpdates] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState('');
@@ -221,7 +223,8 @@ function DesktopSettingsPrompt({ prompt, complete, callParent }) {
   useEffect(() => {
     document.documentElement.dataset.theme = effectiveTheme;
     document.body.dataset.theme = effectiveTheme;
-  }, [effectiveTheme]);
+    applyThemePreset(document.documentElement, colorTheme, effectiveTheme, prompt.releaseChannel || 'stable');
+  }, [colorTheme, effectiveTheme, prompt.releaseChannel]);
   const run = (action, value) => callParent(action, value);
   const checkForUpdates = async () => {
     if (checkingForUpdates) return;
@@ -239,7 +242,7 @@ function DesktopSettingsPrompt({ prompt, complete, callParent }) {
   };
   const uiScale = Number(settings.uiScale) || 100;
   const fontScale = Number(settings.fontScale) || 100;
-  return <div className="app-root" data-theme={effectiveTheme} data-release-channel={prompt.releaseChannel || 'stable'} data-ui-scale={uiScale} data-font-scale={fontScale} style={{ '--arc-ui-scale': uiScale / 100, '--arc-font-scale': fontScale / 100 }}>
+  return <div className="app-root" data-theme={effectiveTheme} data-color-theme={colorTheme} data-release-channel={prompt.releaseChannel || 'stable'} data-ui-scale={uiScale} data-font-scale={fontScale} style={{ '--arc-ui-scale': uiScale / 100, '--arc-font-scale': fontScale / 100 }}>
     <EditorSettingsModal
       isOpen
       onClose={() => complete(null)}
@@ -251,6 +254,9 @@ function DesktopSettingsPrompt({ prompt, complete, callParent }) {
       onExportGraph={() => run('settings-export-graph')}
       onResetLocalData={(password) => run('settings-reset-local-data', { password })}
       themeChoice={themeChoice}
+      appearanceMode={effectiveTheme}
+      colorTheme={colorTheme}
+      onColorThemeChange={(choice) => { const next = normalizeThemePreset(choice); setColorTheme(next); void run('settings-color-theme', { choice: next }); }}
       onThemeChange={async (choice) => {
         setThemeChoice(choice);
         const result = await run('settings-theme', { choice });
@@ -291,7 +297,7 @@ function DesktopSettingsPrompt({ prompt, complete, callParent }) {
 }
 
 function AppSettingsPrompt({ prompt, complete, callParent }) {
-  return <div className="app-root" data-theme={prompt.theme || readTheme()} data-release-channel={prompt.releaseChannel || 'stable'}>
+  return <div className="app-root" data-theme={prompt.theme || readTheme()} data-color-theme={normalizeThemePreset(prompt.colorTheme)} data-release-channel={prompt.releaseChannel || 'stable'}>
     <BotSettingsModal
       isOpen
       onClose={() => complete(null)}
@@ -575,9 +581,11 @@ function DesktopPromptApp() {
         window.__ARC_ACTIVE_PROJECT_ID__ = data.clientContext.startupProjectId || '';
       }
       const theme = data?.theme === 'light' || data?.theme === 'dark' ? data.theme : readTheme();
+      const colorTheme = normalizeThemePreset(data?.colorTheme);
       document.documentElement.dataset.theme = theme;
       document.body.dataset.theme = theme;
       document.documentElement.dataset.releaseChannel = data?.releaseChannel || window.__ARC_STUDIO_CONFIG__?.releaseChannel || 'stable';
+      applyThemePreset(document.documentElement, colorTheme, theme, document.documentElement.dataset.releaseChannel);
       setError('');
       setPrompt(data);
     };
@@ -605,6 +613,7 @@ function DesktopPromptApp() {
       const nextTheme = event.matches ? 'light' : 'dark';
       document.documentElement.dataset.theme = nextTheme;
       document.body.dataset.theme = nextTheme;
+      applyThemePreset(document.documentElement, prompt.colorTheme, nextTheme, prompt.releaseChannel || 'stable');
       setPrompt((current) => current ? { ...current, theme: nextTheme } : current);
     };
     syncTheme(preference);
@@ -666,7 +675,7 @@ function DesktopPromptApp() {
   if (prompt.kind === 'editor-settings') return <DesktopSettingsPrompt prompt={prompt} complete={complete} callParent={callParent} />;
   if (prompt.kind === 'app-settings') return <AppSettingsPrompt {...commonProps} />;
   if (prompt.kind === 'team-access') return <TeamAccessPrompt {...commonProps} />;
-  if (prompt.kind === 'canvas-section') return <div className="app-root" data-theme={prompt.theme || readTheme()} data-release-channel={prompt.releaseChannel || 'stable'}><CanvasSectionPrompt {...commonProps} /></div>;
+  if (prompt.kind === 'canvas-section') return <div className="app-root" data-theme={prompt.theme || readTheme()} data-color-theme={normalizeThemePreset(prompt.colorTheme)} data-release-channel={prompt.releaseChannel || 'stable'}><CanvasSectionPrompt {...commonProps} /></div>;
   return <main className="desktop-prompt-frame">
     {prompt.kind === 'project-export' ? <ProjectExportPrompt {...commonProps} />
       : prompt.kind === 'bot-export' ? <BotExportPrompt {...commonProps} />
