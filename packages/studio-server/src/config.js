@@ -51,6 +51,11 @@ const chezcordPackage = readPackage(resolve(__dirname, '../../chezcord/package.j
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || '127.0.0.1';
 const showBotTokenExportOptionToAuthorizedUsers = ['1', 'true', 'yes', 'on'].includes(String(process.env.ARC_SHOW_BOT_TOKEN_EXPORT_OPTION || '').trim().toLowerCase());
+const colorThemeIds = ['default', 'cappuccino', 'crimson', 'neon-chiral', 'midnight', 'sunset', 'retro', 'monotone', 'kawaii'];
+const configuredColorThemeIndex = String(process.env.ARC_DEFAULT_COLOR_THEME || '').trim();
+const defaultColorTheme = /^\d+$/.test(configuredColorThemeIndex)
+  ? colorThemeIds[Number(configuredColorThemeIndex)] || 'default'
+  : 'default';
 
 let setupKey = process.env.ARC_SETUP_KEY?.trim() || 'ARC-CHANGETHIS';
 let isDefaultKey = setupKey === 'ARC-CHANGETHIS';
@@ -113,6 +118,7 @@ export const serverConfig = {
   port: PORT,
   host: HOST,
   showBotTokenExportOptionToAuthorizedUsers,
+  defaultColorTheme,
   setupKey,
   isDefaultKey,
   sessionSecret,
