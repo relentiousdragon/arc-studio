@@ -115,6 +115,7 @@ export class Logger {
 
     // console ANSI output
     const colorMap = {
+      TRACE: '\x1b[90m',    // Dim gray
       INFO: '\x1b[36m',     // Cyan
       DEBUG: '\x1b[90m',    // Gray
       WARN: '\x1b[33m',     // Yellow
@@ -148,6 +149,7 @@ export class Logger {
   }
 
   info(msg, meta) { return this.log('INFO', msg, meta); }
+  trace(msg, meta) { return this.log('TRACE', msg, meta); }
   debug(msg, meta) { return this.log('DEBUG', msg, meta); }
   warn(msg, meta) { return this.log('WARN', msg, meta); }
   error(msg, meta) { return this.log('ERROR', msg, meta); }
