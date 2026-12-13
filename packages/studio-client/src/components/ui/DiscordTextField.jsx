@@ -308,23 +308,54 @@ export const DiscordTextField = forwardRef(function DiscordTextField({ as = 'inp
     setMatch({ kind: 'emoji', start, end: caret, query });
   };
 
-  const selectSuggestion = (item) => {
+  const getPathContinuation = (path) => {
+    const currentPath = String(path || '').replace(/\}\}$/, '');
+    if (!currentPath) return '';
+    for (const entry of templateValuePaths) {
+      const candidate = String(typeof entry === 'string' ? entry : entry?.path || '');
+      if (!candidate.startsWith(currentPath)) continue;
+      const next = candidate.slice(currentPath.length, currentPath.length + 1);
+      if (next === '.' || next === '[') return next;
+    }
+    return '';
+  };
+
+  const selectSuggestion = (item, { tabCompletion = false } = {}) => {
     const element = inputRef.current;
     if (!element || !match) return;
     const currentValue = String(element.value ?? value);
     let insert = item.emoji;
+    let continuePath = false;
     if (match.kind === 'template') {
       insert = item.insert;
+      if (tabCompletion && !match.filterStage && !match.mediaPathStage && !match.environmentStage) {
+        const path = String(insert || '').replace(/\}\}$/, '');
+        const continuation = getPathContinuation(path);
+        if (continuation) {
+          insert = `${path}${continuation}`;
+          continuePath = true;
+        } else if (match.pathStage) {
+          insert = `${insert}}}`;
+        }
+      } else if (tabCompletion && match.filterStage) {
+        insert = `${insert}}}`;
+      }
       const hasClosing = currentValue.slice(match.end).trimStart().startsWith('}}');
-      if (match.isLone && !hasClosing && !insert.endsWith('}}')) {
+      if ((match.isLone || (tabCompletion && match.pathStage)) && !continuePath && !hasClosing && !insert.endsWith('}}')) {
         insert = `${insert}}}`;
       }
     }
-    const next = insertAtSelection(element, currentValue, match.start, match.end, insert);
+    let replaceEnd = match.end;
+    if (insert.endsWith('}}') && currentValue.slice(replaceEnd).trimStart().startsWith('}}')) {
+      const closing = /^\s*\}\}/.exec(currentValue.slice(replaceEnd));
+      if (closing) replaceEnd += closing[0].length;
+    }
+    const next = insertAtSelection(element, currentValue, match.start, replaceEnd, insert);
     setMatch(null);
-    skipAutocompleteRef.current = true;
+    skipAutocompleteRef.current = !continuePath;
     const prototype = element.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(element, next.value);
+    element.setSelectionRange?.(next.caret, next.caret);
     element.dispatchEvent(new Event('input', { bubbles: true }));
     requestAnimationFrame(() => {
       element.focus();
@@ -341,9 +372,12 @@ export const DiscordTextField = forwardRef(function DiscordTextField({ as = 'inp
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       setSelectedIndex((index) => (index + (event.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length);
-    } else if ((event.key === 'Enter' || event.key === 'Tab') && suggestions[selectedIndex]) {
+    } else if (event.key === 'Enter' && suggestions[selectedIndex]) {
       event.preventDefault();
       selectSuggestion(suggestions[selectedIndex]);
+    } else if (event.key === 'Tab' && suggestions[selectedIndex]) {
+      event.preventDefault();
+      selectSuggestion(suggestions[selectedIndex], { tabCompletion: true });
     } else if (event.key === 'Escape') {
       event.preventDefault();
       setMatch(null);
