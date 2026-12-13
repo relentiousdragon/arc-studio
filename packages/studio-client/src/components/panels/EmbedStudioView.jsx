@@ -243,6 +243,8 @@ export function EmbedStudioView({
   isAssetMode = false,
   standaloneTab = false,
   initialTab = '',
+  initialViewState = null,
+  onViewStateChange,
   isContentWired = false,
   isEmbedWired = false,
   isComponentsWired = false,
@@ -285,17 +287,18 @@ export function EmbedStudioView({
 }) {
   const desktopPointerDragFallback = Boolean(desktopMode && window.__ARC_STUDIO_CONFIG__?.platform === 'macos');
   const previewMessageTime = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  const [activeTab, setActiveTab] = useState(initialTab || (componentsOnly ? 'components' : 'embed'));
-  const [selectedComponentId, setSelectedComponentId] = useState(null);
-  const [focusedEmbedBlockId, setFocusedEmbedBlockId] = useState(null);
-  const [focusedV2BlockId, setFocusedV2BlockId] = useState(null);
-  const [focusedV2ItemId, setFocusedV2ItemId] = useState(null);
-  const [focusedV2SectionItem, setFocusedV2SectionItem] = useState(null);
-  const [focusedComponentRowId, setFocusedComponentRowId] = useState(null);
+  const [activeTab, setActiveTab] = useState(initialViewState?.activeTab || initialTab || (componentsOnly ? 'components' : 'embed'));
+  const [selectedComponentId, setSelectedComponentId] = useState(initialViewState?.selectedComponentId || null);
+  const [focusedEmbedBlockId, setFocusedEmbedBlockId] = useState(initialViewState?.focusedEmbedBlockId || null);
+  const [focusedV2BlockId, setFocusedV2BlockId] = useState(initialViewState?.focusedV2BlockId || null);
+  const [focusedV2ItemId, setFocusedV2ItemId] = useState(initialViewState?.focusedV2ItemId || null);
+  const [focusedV2SectionItem, setFocusedV2SectionItem] = useState(initialViewState?.focusedV2SectionItem || null);
+  const [focusedComponentRowId, setFocusedComponentRowId] = useState(initialViewState?.focusedComponentRowId || null);
   const [editorPanePercent, setEditorPanePercent] = useState(() => {
     const saved = Number(localStorage.getItem('arc_message_studio_split'));
     return Number.isFinite(saved) && saved >= 25 && saved <= 75 ? saved : 50;
   });
+  const [isStudioResizing, setIsStudioResizing] = useState(false);
   const [expandedSelectMenuId, setExpandedSelectMenuId] = useState(null);
   const [selectedMenuValues, setSelectedMenuValues] = useState({});
   const [previewTheme, setPreviewTheme] = useState(() => (theme === 'light' ? 'light' : 'dark'));
@@ -317,6 +320,8 @@ export function EmbedStudioView({
   const [studioBodyWidth, setStudioBodyWidth] = useState(0);
   const [pendingAssetImport, setPendingAssetImport] = useState(null);
   const assetFileInputRef = useRef(null);
+  const restoredFocusRef = useRef(false);
+  const focusedControlIndexRef = useRef(Number.isInteger(initialViewState?.focusIndex) ? initialViewState.focusIndex : null);
   const webhookInputRef = useRef(null);
   const webhookRequestRef = useRef(null);
   const [webhookUrl, setWebhookUrl] = useState('');
@@ -624,7 +629,11 @@ export function EmbedStudioView({
   };
   const startPreviewMove = (event, scope, id) => {
     event.stopPropagation();
-    event.preventDefault();
+    event.currentTarget.classList.add('is-dragging');
+    if (!event.dataTransfer) return;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('application/x-arc-studio-preview', JSON.stringify({ kind: 'move', scope, id }));
+    event.dataTransfer.setData('text/plain', String(id || ''));
   };
   const endPreviewMove = (event) => {
     event.stopPropagation();
@@ -898,8 +907,23 @@ export function EmbedStudioView({
   }, [theme]);
 
   useEffect(() => {
-    if (initialTab === 'embed' || initialTab === 'components') setActiveTab(initialTab);
-  }, [initialTab]);
+    const restoredTab = initialViewState?.activeTab || initialTab;
+    if (restoredTab === 'embed' || restoredTab === 'components') setActiveTab(restoredTab);
+  }, [initialTab, initialViewState?.activeTab]);
+
+  useEffect(() => {
+    onViewStateChange?.({ activeTab, selectedComponentId, focusedEmbedBlockId, focusedV2BlockId, focusedV2ItemId, focusedV2SectionItem, focusedComponentRowId, focusIndex: focusedControlIndexRef.current });
+  }, [activeTab, selectedComponentId, focusedEmbedBlockId, focusedV2BlockId, focusedV2ItemId, focusedV2SectionItem, focusedComponentRowId, onViewStateChange]);
+
+  useEffect(() => {
+    if (restoredFocusRef.current || !Number.isInteger(initialViewState?.focusIndex) || initialViewState.focusIndex < 0) return;
+    restoredFocusRef.current = true;
+    const frame = requestAnimationFrame(() => {
+      const controls = studioRootRef.current?.querySelectorAll('input:not([type="file"]), textarea, button, [role="combobox"]');
+      controls?.[initialViewState.focusIndex]?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   useEffect(() => {
     setAttachedFiles((current) => (attachments || []).map((file) => {
@@ -1594,6 +1618,7 @@ export function EmbedStudioView({
     if (window.matchMedia('(max-width: 720px)').matches) return;
     event.preventDefault();
     resizingStudioRef.current = true;
+    setIsStudioResizing(true);
     activeStudioSnapRef.current = null;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     updateStudioSplit(event.clientX);
@@ -1604,6 +1629,7 @@ export function EmbedStudioView({
   const stopStudioResize = (event) => {
     if (!resizingStudioRef.current) return;
     resizingStudioRef.current = false;
+    setIsStudioResizing(false);
     activeStudioSnapRef.current = null;
     snapStudioSplit(event.clientX);
   };
@@ -1750,7 +1776,12 @@ export function EmbedStudioView({
 
   return (
     <>
-      <section ref={studioRootRef} className={`embed-studio${desktopPointerDragFallback ? ' is-pointer-drag-fallback' : ''}`} aria-label={componentsV2Enabled || isComponentsBuilderNode ? 'Component Studio' : 'Embed Studio'} onPointerDownCapture={beginDesktopPointerDrag} onClickCapture={handleDesktopStudioClickCapture} onDragOverCapture={handleAssetDragOver} onDropCapture={handleAssetDrop}>
+      <section ref={studioRootRef} className={`embed-studio${desktopPointerDragFallback ? ' is-pointer-drag-fallback' : ''}`} aria-label={componentsV2Enabled || isComponentsBuilderNode ? 'Component Studio' : 'Embed Studio'} onFocusCapture={(event) => {
+        const controls = [...(studioRootRef.current?.querySelectorAll('input:not([type="file"]), textarea, button, [role="combobox"]') || [])];
+        const focusIndex = controls.indexOf(event.target);
+        focusedControlIndexRef.current = focusIndex;
+        onViewStateChange?.({ activeTab, selectedComponentId, focusedEmbedBlockId, focusedV2BlockId, focusedV2ItemId, focusedV2SectionItem, focusedComponentRowId, focusIndex });
+      }} onPointerDownCapture={beginDesktopPointerDrag} onClickCapture={handleDesktopStudioClickCapture} onDragOverCapture={handleAssetDragOver} onDropCapture={handleAssetDrop}>
         <header className="embed-studio-header">
           {!standaloneTab && <button className="embed-studio-back" onClick={closeStudio} title="Return to node graph">
             <ArrowLeft size={15} />
@@ -1971,7 +2002,7 @@ export function EmbedStudioView({
             {((activeTab === 'embed' && focusedEmbedBlockId) || (activeTab === 'components' && (componentsV2Enabled ? focusedV2BlockId : focusedComponentRowId))) && <div className="embed-studio-help-footer"><TemplateSyntaxHelp connectedArguments={connectedTemplateArguments} desktopMode={desktopMode} /></div>}
           </div>
 
-          <div className="embed-studio-resize-handle" role="separator" aria-label="Resize editor and preview" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(editorPanePercent)} tabIndex={0} title="Drag to resize" onPointerDown={onStudioDividerPointerDown} onPointerMove={onStudioDividerPointerMove} onPointerUp={stopStudioResize} onPointerCancel={stopStudioResize} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); updateStudioSplitFromKeyboard(event.key === 'ArrowRight' ? 1 : -1); } }} />
+          <div className={`embed-studio-resize-handle${isStudioResizing ? ' is-resizing' : ''}`} role="separator" aria-label="Resize editor and preview" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(editorPanePercent)} tabIndex={0} title="Drag to resize" onPointerDown={onStudioDividerPointerDown} onPointerMove={onStudioDividerPointerMove} onPointerUp={stopStudioResize} onPointerCancel={stopStudioResize} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); updateStudioSplitFromKeyboard(event.key === 'ArrowRight' ? 1 : -1); } }} />
           <aside className={`embed-studio-preview ${previewTheme === 'light' ? 'is-discord-light' : ''} ${previewDropTarget?.placement === 'end' ? 'is-drop-end' : ''}`} data-gallery-shift-held={galleryShiftHeld ? 'true' : undefined} aria-label="Live Discord Message Preview" onClick={(event) => { if (!event.target.closest('[data-preview-block-id], .is-interactive')) clearPreviewSelection(); }} onDragOver={handlePreviewDragOver} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPreviewDropTarget(null); }} onDrop={handlePreviewDrop}>
             <div className="embed-studio-preview-heading">
               <div className="preview-heading-title">
