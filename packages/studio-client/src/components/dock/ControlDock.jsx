@@ -11,6 +11,7 @@ import { apiUrl } from '../../core/api.js';
 import { xhrJson } from '../../core/xhrJson.js';
 import { onPageBlur } from '../../core/pageFocus.js';
 import { readAppStorage, writeAppStorage } from '../../core/storage.js';
+import { applyThemePreset } from '../../core/themeEngine.js';
 import { readProjectRegressionTests, writeProjectRegressionTests } from '../../core/regressionTestStorage.js';
 import { isDesktopPromptActive } from '../../core/desktopPrompts.js';
 import { AnimatedDropdown } from '../ui/CustomControls.jsx';
@@ -189,9 +190,20 @@ export function ControlDock({
   graphs = [], graphLookup = new Map(), graphValidationReports = [], graphNodes = [], nodeDefinitions = BuiltInNodeDefinitions, compactContextMenus = false, autoResizeDockOnScroll = true, isLocked = false, canControlBot = false, desktopMode = false, consoleOpenRequest = 0, testsOpenRequest = 0, gatewayStartedRequest = 0, commandBrowserRequest = 0, onClearLogs, onStartBot, onStopBot, onEnsureGraphsSaved, onOpenGraph, onTraceLog, onTraceIssue, onIntentSummaryChange, onOpenTextStudio, onOpenChange, onRegressionTestsChange
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const scrollClosePendingRef = useRef(false);
   useEffect(() => {
     onOpenChange?.(isOpen);
   }, [isOpen, onOpenChange]);
+  useEffect(() => {
+    if (isOpen) {
+      scrollClosePendingRef.current = false;
+      return;
+    }
+    if (!scrollClosePendingRef.current) return;
+    scrollClosePendingRef.current = false;
+    window.__arcDockScrollClosePanGuardUntil = performance.now() + 535;
+    window.dispatchEvent(new Event('arc:dock-scroll-closed-by-scroll'));
+  }, [isOpen]);
   const [activeTab, setActiveTab] = useState('console');
   const dockTabOrder = debugMode ? DEBUG_DOCK_TAB_ORDER : DOCK_TAB_ORDER;
   const dockTabOrderRef = useRef(dockTabOrder);
@@ -290,9 +302,10 @@ export function ControlDock({
     root.style.width = '100%';
     root.style.height = '100%';
     root.style.transform = 'none';
-    for (const attribute of ['data-theme', 'data-release-channel', 'data-ui-scale', 'data-compact-context', 'data-reduce-motion']) {
+    for (const attribute of ['data-theme', 'data-color-theme', 'data-release-channel', 'data-ui-scale', 'data-compact-context', 'data-reduce-motion']) {
       if (appRoot?.hasAttribute(attribute)) root.setAttribute(attribute, appRoot.getAttribute(attribute));
     }
+    applyThemePreset(popupDocument.documentElement, appRoot?.dataset.colorTheme, appRoot?.dataset.theme, appRoot?.dataset.releaseChannel);
     root.style.setProperty('--arc-ui-scale', getComputedStyle(appRoot || document.documentElement).getPropertyValue('--arc-ui-scale').trim() || '1');
     popupDocument.body.appendChild(root);
     consolePopupWindowRef.current = popup;
@@ -327,17 +340,18 @@ export function ControlDock({
     if (!popup) return undefined;
     const syncTheme = () => {
       const appRoot = document.querySelector('.app-root');
-      for (const attribute of ['data-theme', 'data-release-channel', 'data-ui-scale', 'data-compact-context', 'data-reduce-motion']) {
+      for (const attribute of ['data-theme', 'data-color-theme', 'data-release-channel', 'data-ui-scale', 'data-compact-context', 'data-reduce-motion']) {
         if (appRoot?.hasAttribute(attribute)) consolePopupRoot.setAttribute(attribute, appRoot.getAttribute(attribute));
         else consolePopupRoot.removeAttribute(attribute);
       }
       popup.document.documentElement.dataset.theme = document.documentElement.dataset.theme || 'dark';
+      applyThemePreset(popup.document.documentElement, appRoot?.dataset.colorTheme, appRoot?.dataset.theme, appRoot?.dataset.releaseChannel);
       consolePopupRoot.style.setProperty('--arc-ui-scale', getComputedStyle(appRoot || document.documentElement).getPropertyValue('--arc-ui-scale').trim() || '1');
     };
     const observer = new MutationObserver(syncTheme);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-color-theme'] });
     const appRoot = document.querySelector('.app-root');
-    if (appRoot) observer.observe(appRoot, { attributes: true, attributeFilter: ['data-theme', 'data-release-channel', 'data-ui-scale', 'data-compact-context', 'data-reduce-motion', 'style'] });
+    if (appRoot) observer.observe(appRoot, { attributes: true, attributeFilter: ['data-theme', 'data-color-theme', 'data-release-channel', 'data-ui-scale', 'data-compact-context', 'data-reduce-motion', 'style'] });
     const monitor = window.setInterval(() => {
       if (popup.closed) {
         consolePopupWindowRef.current = null;
@@ -861,7 +875,6 @@ export function ControlDock({
         return;
       }
       if (!state?.enabled || state.isLocked || state.isResizing || event.deltaY === 0) return;
-      window.__arcDockWheelGuardUntil = now + 360;
       if (now < wheelGuardUntilRef.current) {
         event.preventDefault();
         return;
@@ -917,6 +930,7 @@ export function ControlDock({
       if (direction < 0 && currentHeight <= 180) {
         event.preventDefault();
         if (gesture.amount < 170) return;
+        scrollClosePendingRef.current = true;
         setIsOpen(false);
         wheelGestureRef.current = { direction: 0, amount: 0, lastAt: 0 };
         wheelGuardUntilRef.current = now + 260;
@@ -1086,7 +1100,9 @@ export function ControlDock({
   const modalRoot = typeof document !== 'undefined' ? document.querySelector('.app-root') || document.body : null;
 
   const filteredLogs = useMemo(() => logs.filter((log) => {
-    const levelMatches = filterLevel === 'ALL' || log.level === filterLevel;
+    const level = String(log.level || 'INFO').toUpperCase();
+    const isVerbose = level === 'DEBUG' || level === 'TRACE';
+    const levelMatches = filterLevel === 'ALL' || (filterLevel === 'IMPORTANT' ? !isVerbose : level === filterLevel);
     const debugMatches = showDebugLogs || String(log.level).toUpperCase() !== 'DEBUG';
     const queryMatches = !searchQuery || `${log.message} ${log.level}`.toLowerCase().includes(searchQuery.toLowerCase());
     return levelMatches && debugMatches && queryMatches;
@@ -1723,7 +1739,7 @@ export function ControlDock({
 
   const consolePanel = <div className="console-panel">
     <div className="console-toolbar">
-      <div className="console-filters">{['ALL', 'INFO', 'GATEWAY', 'EXECUTION', 'MOCK', 'WARN', 'ERROR'].map((level) => <button key={level} className={filterLevel === level ? 'is-active' : ''} onClick={() => setFilterLevel(level)}>{level}</button>)}</div>
+      <div className="console-filters">{['ALL', 'IMPORTANT', 'TRACE', 'INFO', 'GATEWAY', 'EXECUTION', 'MOCK', 'WARN', 'ERROR'].map((level) => <button key={level} className={filterLevel === level ? 'is-active' : ''} onClick={() => setFilterLevel(level)}>{level === 'IMPORTANT' ? 'Important' : level}</button>)}</div>
       <div className="console-actions">
         <label className="console-debug-toggle"><input type="checkbox" checked={showDebugLogs} onChange={(event) => { const enabled = event.target.checked; setShowDebugLogs(enabled); writeAppStorage('arc_console_show_debug_logs', String(enabled)); }} />Debug logs</label>
         <label className="console-search"><Search size={14} /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Filter output" aria-label="Filter console" /></label>
