@@ -156,8 +156,13 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
   });
   router.use((req, res, next) => {
     const requestId = randomUUID();
+    const startedAt = performance.now();
     res.locals.arcRequestId = requestId;
     res.set('X-Request-Id', requestId);
+    res.once('finish', () => {
+      const elapsedMs = Math.round((performance.now() - startedAt) * 100) / 100;
+      logger.trace(`[API] ${req.method} ${req.path} ${res.statusCode} ${elapsedMs}ms requestId=${requestId}`);
+    });
     const json = res.json.bind(res);
     res.json = (body) => {
       if (res.statusCode >= 400 && body && typeof body === 'object' && !Array.isArray(body) && typeof body.type !== 'string') {
@@ -488,6 +493,7 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
     const registry = getNodeRegistryPayload();
     res.json({
       desktopMode: serverConfig.desktopMode,
+      defaultColorTheme: serverConfig.defaultColorTheme,
       isSetupCompleted: userStore.isSetupCompleted(),
       hasLocalAccount: !serverConfig.desktopMode || userStore.hasLocalAccount(),
       localUsername: serverConfig.desktopMode ? userStore.getLocalAccount()?.username || null : null,
