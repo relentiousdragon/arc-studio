@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { AuthAuroraCanvas } from './AuthAuroraCanvas.jsx';
 
 const GRID_SPACING = 32;
 const INFLUENCE_RADIUS = 98;
@@ -17,7 +18,7 @@ function withAlpha(color, alpha, context) {
   return rgb ? `rgba(${rgb.join(', ')}, ${alpha})` : `rgba(112, 185, 232, ${alpha})`;
 }
 
-export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }) {
+export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true, staticGrid = false }) {
   const canvasRef = useRef(null);
   const cardCanvasRef = useRef(null);
 
@@ -31,6 +32,7 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
     const cardCtx = cardCanvas?.getContext('2d') || null;
 
     const themeRoot = canvas.closest('[data-theme]') || document.documentElement;
+    const authSurface = canvas.closest('.auth-screen') || canvas.parentElement;
 
     let width = 0;
     let height = 0;
@@ -38,6 +40,10 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
     let lastTime = 0;
     let isDark = true;
     let frameCount = 0;
+    let isFullPageShaderTheme = false;
+    let isKawaiiStaticGrid = false;
+    let isKawaiiLightGrid = false;
+    let syncGridForTheme = () => {};
 
     let baseDotColor = 'rgba(163, 178, 208, 0.34)';
     let activeDotColor = 'rgba(112, 185, 232, 0.95)';
@@ -50,10 +56,18 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
 
     const readTheme = () => {
       const attr = themeRoot?.getAttribute('data-theme') || document.documentElement.getAttribute('data-theme') || 'dark';
+      const colorTheme = themeRoot?.getAttribute('data-color-theme') || document.documentElement.getAttribute('data-color-theme') || 'default';
       isDark = attr !== 'light';
-      const accent = getComputedStyle(themeRoot).getPropertyValue('--accent').trim() || '#70b9e8';
-      activeDotColor = withAlpha(accent, 0.95, ctx);
-      activeGlowColor = withAlpha(accent, 0.48, ctx);
+      isKawaiiStaticGrid = colorTheme === 'kawaii' && isDark;
+      isKawaiiLightGrid = colorTheme === 'kawaii' && !isDark;
+      isFullPageShaderTheme = ['retro', 'monotone', 'kawaii'].includes(colorTheme)
+        && !isKawaiiStaticGrid
+        && authSurface?.dataset.splashFullscreenShader === 'true';
+      canvas.dataset.fullPageShader = isFullPageShaderTheme ? 'true' : 'false';
+      if (cardCanvas) cardCanvas.dataset.fullPageShader = canvas.dataset.fullPageShader;
+      const ambience = getComputedStyle(themeRoot).getPropertyValue('--splash-ambience-primary').trim() || '#70b9e8';
+      activeDotColor = withAlpha(ambience, 0.95, ctx);
+      activeGlowColor = withAlpha(ambience, 0.48, ctx);
       if (isDark) {
         baseDotColor = 'rgba(163, 178, 208, 0.34)';
         cursorDotColor = 'rgba(78, 83, 91, 0.96)';
@@ -72,11 +86,15 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
     };
 
     readTheme();
-    const themeObserver = new MutationObserver(readTheme);
-    themeObserver.observe(themeRoot, { attributes: true, attributeFilter: ['data-theme', 'data-release-channel'] });
+    const themeObserver = new MutationObserver(() => {
+      readTheme();
+      syncGridForTheme();
+    });
+    themeObserver.observe(themeRoot, { attributes: true, attributeFilter: ['data-theme', 'data-color-theme', 'data-release-channel'] });
     if (themeRoot !== document.documentElement) {
-      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-release-channel'] });
+      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-color-theme', 'data-release-channel'] });
     }
+    if (authSurface) themeObserver.observe(authSurface, { attributes: true, attributeFilter: ['data-splash-fullscreen-shader'] });
 
     let cardRect = null;
     let excludedRects = [];
@@ -257,7 +275,7 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
     };
 
     const getAmbientPointers = (time = 0, delta = 1) => {
-      if (hotspotCount === 0 || (isPhoneTouchDevice() && reducedMotion)) return [];
+      if (staticGrid || hotspotCount === 0 || (isPhoneTouchDevice() && reducedMotion)) return [];
       const baseRadius = getAmbientRadius();
       const t = time * 0.0009;
 
@@ -357,13 +375,13 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
     };
 
     const isPhonePortrait = () => isPhoneTouchDevice() && window.innerHeight > window.innerWidth;
-    const shouldAnimate = () => !reducedMotion && !isPhonePortrait();
+    const shouldAnimate = () => !staticGrid && !isKawaiiStaticGrid && !reducedMotion && !isPhonePortrait() && !isFullPageShaderTheme;
     const getAmbientRadius = () => isPhoneTouchDevice()
       ? AMBIENT_INFLUENCE_RADIUS * PHONE_AMBIENT_RADIUS_SCALE
       : AMBIENT_INFLUENCE_RADIUS;
 
     const updateHotspotCount = () => {
-      if (!ambientHotspots || isPhonePortrait()) {
+      if (staticGrid || isKawaiiStaticGrid || !ambientHotspots || isPhonePortrait() || isFullPageShaderTheme) {
         hotspotCount = 0;
         return;
       }
@@ -377,6 +395,7 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
       updateCardRect();
       ctx.clearRect(0, 0, width, height);
       cardCtx?.clearRect(0, 0, width, height);
+      if (isFullPageShaderTheme) return;
       const ambientPointers = getAmbientPointers();
       const ambientRadius = getAmbientRadius();
       for (const dot of dots) {
@@ -428,6 +447,15 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
       }
 
       updateCardRect();
+      if (isFullPageShaderTheme) {
+        updateHotspotCount();
+        choreographyState = null;
+        ambientPointersState = [];
+        dots = [];
+        ctx.clearRect(0, 0, width, height);
+        cardCtx?.clearRect(0, 0, width, height);
+        return;
+      }
 
       const cols = Math.ceil(width / GRID_SPACING) + 1;
       const rows = Math.ceil(height / GRID_SPACING) + 1;
@@ -465,7 +493,7 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
     let mouseActive = false;
 
     const onPointerMove = (e) => {
-      if (e.pointerType === 'touch' || isPhoneTouchDevice() || reducedMotion) {
+      if (e.pointerType === 'touch' || isPhoneTouchDevice() || reducedMotion || isKawaiiStaticGrid || isKawaiiLightGrid) {
         if (mouseActive) {
           mouseActive = false;
           mouseX = -9999;
@@ -535,6 +563,7 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
         animId = requestAnimationFrame(frame);
       }
     };
+    syncGridForTheme = onResize;
 
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerleave', onPointerLeave);
@@ -557,6 +586,12 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
     let isLowPerf = false;
 
     const frame = (now) => {
+      if (isFullPageShaderTheme) {
+        ctx.clearRect(0, 0, width, height);
+        cardCtx?.clearRect(0, 0, width, height);
+        animId = null;
+        return;
+      }
       if (!lastTime) lastTime = now;
       const rawDelta = (now - lastTime) / 16.667;
       const delta = Math.min(rawDelta, 3.0);
@@ -584,7 +619,7 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
 
       for (const dot of dots) {
         let cursorProximity = 0;
-        if (mouseActive) {
+        if (mouseActive && !isKawaiiLightGrid) {
           const dx = dot.baseX - mouseX;
           const dy = dot.baseY - mouseY;
           const dist = Math.hypot(dx, dy);
@@ -683,10 +718,11 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
       window.removeEventListener('orientationchange', onResize);
       dots = [];
     };
-  }, [ambientHotspots, reducedMotion]);
+  }, [ambientHotspots, reducedMotion, staticGrid]);
 
   return (
     <>
+      <AuthAuroraCanvas reducedMotion={reducedMotion} />
       <canvas
         ref={canvasRef}
         className="auth-grid-canvas"
@@ -697,7 +733,7 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true }
           width: '100%',
           height: '100%',
           pointerEvents: 'none',
-          zIndex: 0
+          zIndex: 1
         }}
       />
       <canvas
