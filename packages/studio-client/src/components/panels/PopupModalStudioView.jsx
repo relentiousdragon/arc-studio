@@ -78,6 +78,8 @@ export function PopupModalStudioView({
   onUploadMedia,
   mode = 'node',
   standaloneTab = false,
+  initialViewState = null,
+  onViewStateChange,
   assetName = '',
   onNameChange,
   onSaveAsset,
@@ -95,9 +97,24 @@ export function PopupModalStudioView({
   const [discardOpen, setDiscardOpen] = useState(false);
   const [pendingAssetImport, setPendingAssetImport] = useState(null);
   const editorScrollRef = React.useRef(null);
+  const viewStateRef = React.useRef({ focusIndex: Number.isInteger(initialViewState?.focusIndex) ? initialViewState.focusIndex : null, scrollTop: Number(initialViewState?.scrollTop) || 0 });
+  const restoreViewState = React.useRef(Boolean(initialViewState));
   useEffect(() => {
     const pane = editorScrollRef.current;
     if (!pane) return undefined;
+    if (restoreViewState.current) {
+      pane.scrollTop = Math.max(0, Number(initialViewState?.scrollTop) || 0);
+      const focusIndex = initialViewState?.focusIndex;
+      if (Number.isInteger(focusIndex) && focusIndex >= 0) {
+        const controls = pane.querySelectorAll('input:not([type="file"]), textarea, button, [role="combobox"]');
+        const control = controls[focusIndex];
+        control?.focus();
+        if (control && Number.isInteger(initialViewState?.selectionStart)) {
+          control.setSelectionRange(initialViewState.selectionStart, initialViewState.selectionEnd ?? initialViewState.selectionStart);
+        }
+      }
+      restoreViewState.current = false;
+    }
     const onWheel = (event) => {
       const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * pane.clientHeight : event.deltaY;
       const next = Math.max(0, Math.min(pane.scrollHeight - pane.clientHeight, pane.scrollTop + delta));
@@ -181,6 +198,15 @@ export function PopupModalStudioView({
     if (file) importModal(file);
     else window.__arc?.events?.emit?.('toast:notify', { title: 'Unsupported asset', message: 'Drop a supported .asset.arc file into the studio.', type: 'error' });
   };
+  const rememberFieldFocus = (event) => {
+    const pane = editorScrollRef.current;
+    if (!pane || !pane.contains(event.target)) return;
+    const controls = [...pane.querySelectorAll('input:not([type="file"]), textarea, button, [role="combobox"]')];
+    viewStateRef.current.focusIndex = controls.indexOf(event.target);
+    viewStateRef.current.selectionStart = Number.isInteger(event.target.selectionStart) ? event.target.selectionStart : null;
+    viewStateRef.current.selectionEnd = Number.isInteger(event.target.selectionEnd) ? event.target.selectionEnd : null;
+    onViewStateChange?.({ ...viewStateRef.current, scrollTop: pane.scrollTop });
+  };
 
   useEffect(() => {
     if (assetName) setName(assetName);
@@ -204,7 +230,7 @@ export function PopupModalStudioView({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [issue, isAssetMode, modal, name, onApply, onSaveAsset]);
 
-  return <section className="popup-modal-studio" aria-label="Popup Modal Builder" onDragOverCapture={handleAssetDragOver} onDropCapture={handleAssetDrop}>
+  return <section className="popup-modal-studio" aria-label="Popup Modal Builder" onFocusCapture={rememberFieldFocus} onSelectCapture={rememberFieldFocus} onDragOverCapture={handleAssetDragOver} onDropCapture={handleAssetDrop}>
     <header className="popup-modal-studio-header">
       {!standaloneTab && <button type="button" className="embed-studio-back" onClick={requestClose} title="Return to node graph"><ArrowLeft size={15} /><span>Back to graph</span></button>}
       <div className="popup-modal-studio-title">
@@ -262,7 +288,7 @@ export function PopupModalStudioView({
     <div className="popup-modal-studio-body">
       <div className="popup-modal-studio-editor">
         <div className="popup-modal-studio-section-heading"><div><strong>Modal configuration</strong><span>Set the form and its submitted field IDs.</span></div><span>{fields.length}/5 fields</span></div>
-        <div ref={editorScrollRef} className="popup-modal-studio-editor-scroll" tabIndex={0} aria-label="Popup modal configuration fields"><ModalNodeBuilder value={modal} graphVariables={graphVariables} templateValuePaths={templateValuePaths} onChange={onDraftChange} />{issue && <p className="popup-modal-studio-error" role="alert">{issue}</p>}</div>
+        <div ref={editorScrollRef} className="popup-modal-studio-editor-scroll" tabIndex={0} aria-label="Popup modal configuration fields" onScroll={(event) => { viewStateRef.current.scrollTop = event.currentTarget.scrollTop; onViewStateChange?.({ ...viewStateRef.current }); }}><ModalNodeBuilder value={modal} graphVariables={graphVariables} templateValuePaths={templateValuePaths} onChange={onDraftChange} />{issue && <p className="popup-modal-studio-error" role="alert">{issue}</p>}</div>
       </div>
       <aside className={`popup-modal-studio-preview ${previewTheme === 'light' ? 'is-discord-light' : ''}`} aria-label="Live modal preview">
         <div className="popup-modal-studio-preview-heading">
