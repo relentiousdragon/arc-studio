@@ -45,6 +45,17 @@ export function TopBar({
   const redoShortcut = shortcutPlatform === 'macos' ? `${shortcutModifier} + Shift + Z` : `${shortcutModifier} + Y`;
   const connected = botStatus === 'ONLINE';
   const statusLabel = connected ? 'Connected' : botStatus === 'CONNECTING' ? 'Connecting' : botStatus === 'ERROR' ? 'Error' : 'Offline';
+  const visibleStudioTabs = studioTabs || (studioTab ? [studioTab] : []);
+  const studioTabsBeforeGraph = new Map();
+  const positionedStudioTabIds = new Set();
+  for (const graphTab of tabs) {
+    if (!graphTab.studioTabsBeforeId || positionedStudioTabIds.has(graphTab.studioTabsBeforeId)) continue;
+    const item = visibleStudioTabs.find((candidate) => candidate.id === graphTab.studioTabsBeforeId);
+    if (item) {
+      studioTabsBeforeGraph.set(graphTab.id, [item]);
+      positionedStudioTabIds.add(item.id);
+    }
+  }
 
   useLayoutEffect(() => {
     const noteUserNavigation = (event) => {
@@ -150,7 +161,7 @@ export function TopBar({
           const visibleCollaborators = tabCollaborators.slice(0, tabCollaborators.length >= 9 ? 2 : 3);
           return (
             <React.Fragment key={tab.id}>
-            {(studioTabs || (studioTab ? [studioTab] : [])).filter((item) => tab.studioTabsBeforeId === item.id).map((item) => <div key={item.id} className={`graph-tab studio-workspace-tab${activeStudioTabId === item.id ? ' is-active' : ''}`} role="presentation"><button className="graph-tab-select" role="tab" aria-selected={activeStudioTabId === item.id} onClick={() => onSelectStudioTab?.(item.id)} title={item.label}>{item.hasIssues && <AlertTriangle className="graph-tab-status-error" size={13} aria-label="Studio has review issues" title="Studio has review issues" />}<span className="graph-tab-name">{item.label || 'Studio'}</span></button><button className="graph-tab-close" onClick={() => onCloseStudioTab?.(item.id)} title={`Close ${item.label || 'studio'}`} aria-label={`Close ${item.label || 'studio'}`}><X size={13} /></button></div>)}
+            {(studioTabsBeforeGraph.get(tab.id) || []).map((item) => <div key={item.id} className={`graph-tab studio-workspace-tab${activeStudioTabId === item.id ? ' is-active' : ''}`} role="presentation"><button className="graph-tab-select" role="tab" aria-selected={activeStudioTabId === item.id} onClick={() => onSelectStudioTab?.(item.id)} title={item.label}>{item.hasIssues && <AlertTriangle className="graph-tab-status-error" size={13} aria-label="Studio has review issues" title="Studio has review issues" />}<span className="graph-tab-name">{item.label || 'Studio'}</span></button><button className="graph-tab-close" onClick={() => onCloseStudioTab?.(item.id)} title={`Close ${item.label || 'studio'}`} aria-label={`Close ${item.label || 'studio'}`}><X size={13} /></button></div>)}
             <div key={tab.id} className={`graph-tab ${active ? 'is-active' : ''}`} role="presentation" onContextMenu={(event) => {
               event.preventDefault();
               setTabMenu({ tab, x: Math.max(8, Math.min(event.clientX, window.innerWidth - 198 * uiScale)) / uiScale, y: Math.max(8, Math.min(event.clientY, window.innerHeight - 150 * uiScale)) / uiScale });
@@ -166,11 +177,11 @@ export function TopBar({
               </span>}
               <button className="graph-tab-close" onClick={() => onCloseTab?.(tab.id)} title={`Close ${tab.name}`} aria-label={`Close ${tab.name}`}><X size={13} /></button>
             </div>
-            {(studioTabs || (studioTab ? [studioTab] : [])).filter((item) => item.graphAnchorId === tab.id && !tabs.some((graph) => graph.studioTabsBeforeId === item.id)).map((item) => <div key={item.id} className={`graph-tab studio-workspace-tab${activeStudioTabId === item.id ? ' is-active' : ''}`} role="presentation"><button className="graph-tab-select" role="tab" aria-selected={activeStudioTabId === item.id} onClick={() => onSelectStudioTab?.(item.id)} title={item.label}>{item.hasIssues && <AlertTriangle className="graph-tab-status-error" size={13} aria-label="Studio has review issues" title="Studio has review issues" />}<span className="graph-tab-name">{item.label || 'Studio'}</span></button><button className="graph-tab-close" onClick={() => onCloseStudioTab?.(item.id)} title={`Close ${item.label || 'studio'}`} aria-label={`Close ${item.label || 'studio'}`}><X size={13} /></button></div>)}
+            {visibleStudioTabs.filter((item) => item.graphAnchorId === tab.id && !tabs.some((graph) => graph.studioTabsBeforeId === item.id)).map((item) => <div key={item.id} className={`graph-tab studio-workspace-tab${activeStudioTabId === item.id ? ' is-active' : ''}`} role="presentation"><button className="graph-tab-select" role="tab" aria-selected={activeStudioTabId === item.id} onClick={() => onSelectStudioTab?.(item.id)} title={item.label}>{item.hasIssues && <AlertTriangle className="graph-tab-status-error" size={13} aria-label="Studio has review issues" title="Studio has review issues" />}<span className="graph-tab-name">{item.label || 'Studio'}</span></button><button className="graph-tab-close" onClick={() => onCloseStudioTab?.(item.id)} title={`Close ${item.label || 'studio'}`} aria-label={`Close ${item.label || 'studio'}`}><X size={13} /></button></div>)}
             </React.Fragment>
           );
         })}
-        {(studioTabs || (studioTab ? [studioTab] : [])).filter((item) => !tabs.some((tab) => tab.id === item.graphAnchorId)).map((item) => <div key={item.id} className={`graph-tab studio-workspace-tab${activeStudioTabId === item.id ? ' is-active' : ''}`} role="presentation"><button className="graph-tab-select" role="tab" aria-selected={activeStudioTabId === item.id} onClick={() => onSelectStudioTab?.(item.id)} title={item.label}>{item.hasIssues && <AlertTriangle className="graph-tab-status-error" size={13} aria-label="Studio has review issues" title="Studio has review issues" />}<span className="graph-tab-name">{item.label || 'Studio'}</span></button><button className="graph-tab-close" onClick={() => onCloseStudioTab?.(item.id)} title={`Close ${item.label || 'studio'}`} aria-label={`Close ${item.label || 'studio'}`}><X size={13} /></button></div>)}
+        {visibleStudioTabs.filter((item) => !tabs.some((tab) => tab.id === item.graphAnchorId)).map((item) => <div key={item.id} className={`graph-tab studio-workspace-tab${activeStudioTabId === item.id ? ' is-active' : ''}`} role="presentation"><button className="graph-tab-select" role="tab" aria-selected={activeStudioTabId === item.id} onClick={() => onSelectStudioTab?.(item.id)} title={item.label}>{item.hasIssues && <AlertTriangle className="graph-tab-status-error" size={13} aria-label="Studio has review issues" title="Studio has review issues" />}<span className="graph-tab-name">{item.label || 'Studio'}</span></button><button className="graph-tab-close" onClick={() => onCloseStudioTab?.(item.id)} title={`Close ${item.label || 'studio'}`} aria-label={`Close ${item.label || 'studio'}`}><X size={13} /></button></div>)}
         <button className={`topbar-icon-button new-tab-button${tabs.length === 0 ? ' is-empty' : ''}`} onClick={() => onAddTab?.()} disabled={isWorkspaceLoading} onContextMenu={(event) => {
           if (isWorkspaceLoading) { event.preventDefault(); return; }
           event.preventDefault();
