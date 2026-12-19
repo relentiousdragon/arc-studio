@@ -51,7 +51,7 @@ export function ProjectPropertiesWindow({ data }) {
 
   return <main className="project-properties-page">
     <header className="project-properties-heading">
-      <img src="/arc.png" alt="ARC Studio" />
+      <img src="/arc.png" data-arc-theme-icon alt="ARC Studio" />
       <div>
         <span>Project properties</span>
         <h1>{projectName}</h1>
