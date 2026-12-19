@@ -239,6 +239,8 @@ export function MessageComponentsBuilder({
   onChange,
   allowMultipleRows = true,
   fixedRowLabel = 'Controls',
+  hideHeading = false,
+  hideFixedRowHeader = false,
   selectedComponentId = null,
   onSelectComponent = null,
   focusedRowId = null,
@@ -374,7 +376,7 @@ export function MessageComponentsBuilder({
 
   return (
     <div className="message-components-builder">
-      {!focusOnly && <div className="component-builder-heading">
+      {!focusOnly && !hideHeading && <div className="component-builder-heading">
         <div>
           <strong>{allowMultipleRows ? 'Action Rows & Interactive Components' : 'Interactive Controls'}</strong>
           <span>{allowMultipleRows ? 'Compose up to 5 action rows. Each row can hold up to 5 buttons or 1 select menu.' : maxControlsPerRow === 1 ? 'This section accessory can hold one control.' : 'This row can hold up to 5 buttons or one select menu.'}</span>
@@ -411,7 +413,7 @@ export function MessageComponentsBuilder({
 
           return (
             <section className="component-action-row" key={row.id} data-component-row-id={row.id}>
-              <header className="component-action-row-header">
+              {!hideFixedRowHeader && <header className="component-action-row-header">
                 <div className="component-action-row-meta">
                   <span className="component-row-badge">{allowMultipleRows ? `Row ${rowIndex + 1}` : fixedRowLabel}</span>
                   <span className="component-row-count">
@@ -447,7 +449,7 @@ export function MessageComponentsBuilder({
                     <Trash2 size={13} />
                   </button>
                 </div>}
-              </header>
+              </header>}
 
               <div className="component-visual-row-track">
                 {!row.components.length && (
