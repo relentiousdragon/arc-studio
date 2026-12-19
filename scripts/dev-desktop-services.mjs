@@ -7,6 +7,7 @@ const environment = {
   ...process.env,
   ARC_DESKTOP_MODE: '1',
   ARC_DESKTOP_DEV_MODE: '1',
+  ARC_TRACE_LOGS: 'true',
   ARC_SERVER_PORT: '3101',
   PORT: '3101'
 };
