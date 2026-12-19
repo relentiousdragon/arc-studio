@@ -1152,8 +1152,6 @@ export class GraphRunner {
         const builder = new EmbedBuilder();
         const embedBlocks = embedNode.data.blocks.filter((block) => block && typeof block.id === 'string');
         const hasFooterBlock = embedBlocks.some((block) => block.type === 'footer');
-        const hasColorBlock = embedBlocks.some((block) => block.type === 'color');
-        if (!hasColorBlock) builder.setColor('#5865F2');
         const readBlock = (block, key) => resolveDataInput(embedNode, `block_${block.id}_${key}`, block[key] || '', seen);
         for (const block of embedBlocks) {
           if (block.type === 'title') {
@@ -1195,7 +1193,7 @@ export class GraphRunner {
       const title = input('title');
       const description = input('description');
       const url = input('url');
-      const color = input('color', '#5865F2');
+      const color = input('color');
       const authorName = input('author_name');
       const authorUrl = input('author_url');
       const authorIcon = input('author_icon');
