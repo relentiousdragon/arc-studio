@@ -1,6 +1,8 @@
-const CACHE_NAME = 'arc-studio-offline-v3';
+const CACHE_NAME = 'arc-studio-offline-v4';
 const OFFLINE_PAGE = '/offline.html';
-const LOGO_ASSETS = ['/arc.png', '/nightly-icon.png'];
+const APP_ICON_IDS = ['default', 'nightly', 'cappuccino', 'crimson', 'neon-chiral', 'midnight', 'sunset', 'retro', 'monotone', 'kawaii'];
+const THEME_ICON_ASSETS = APP_ICON_IDS.flatMap((theme) => [32, 128, 180, 512].map((size) => `/theme-icons/${theme}-${size}.png`));
+const LOGO_ASSETS = ['/arc.png', '/nightly-icon.png', ...THEME_ICON_ASSETS];
 const OFFLINE_ASSETS = [OFFLINE_PAGE, ...LOGO_ASSETS];
 //
 self.addEventListener('install', (event) => {
