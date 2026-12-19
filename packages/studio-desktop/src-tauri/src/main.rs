@@ -495,6 +495,44 @@ fn read_arc_graph_file(path: String) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("Could not read the graph file: {error}"))
 }
 
+fn is_arc_theme_path(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        name.to_ascii_lowercase().ends_with(".theme.arc")
+    })
+}
+
+#[tauri::command]
+fn read_arc_theme_file(path: String) -> Result<Vec<u8>, String> {
+    let path = PathBuf::from(path);
+    if !is_arc_theme_path(&path) {
+        return Err("Choose a .theme.arc file.".to_string());
+    }
+    let metadata = fs::metadata(&path).map_err(|error| format!("Could not read the theme file: {error}"))?;
+    if !metadata.is_file() || metadata.len() > 3 * 1024 * 1024 {
+        return Err("The theme file is too large to open.".to_string());
+    }
+    fs::read(path).map_err(|error| format!("Could not read the theme file: {error}"))
+}
+
+fn is_arc_asset_path(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        name.to_ascii_lowercase().ends_with(".asset.arc")
+    })
+}
+
+#[tauri::command]
+fn read_arc_asset_file(path: String) -> Result<Vec<u8>, String> {
+    let path = PathBuf::from(path);
+    if !is_arc_asset_path(&path) {
+        return Err("Choose an .asset.arc file.".to_string());
+    }
+    let metadata = fs::metadata(&path).map_err(|error| format!("Could not read the asset file: {error}"))?;
+    if !metadata.is_file() || metadata.len() > 140 * 1024 * 1024 {
+        return Err("The asset file is too large to open.".to_string());
+    }
+    fs::read(path).map_err(|error| format!("Could not read the asset file: {error}"))
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectExportReceipt {
@@ -1634,7 +1672,7 @@ fn is_arc_project_path(path: &Path) -> bool {
 }
 
 fn notify_project_file_opened<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &Path) {
-    if !is_arc_project_path(path) && !is_arc_graph_path(path) { return; }
+    if !is_arc_project_path(path) && !is_arc_graph_path(path) && !is_arc_theme_path(path) && !is_arc_asset_path(path) { return; }
     let path = path.to_string_lossy().into_owned();
     let pending = app.state::<PendingProjectFiles>();
     if !pending.main_window_ready.load(Ordering::SeqCst) {
@@ -1729,12 +1767,23 @@ fn bot_token_encryption_key() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn set_release_channel_icon<R: tauri::Runtime>(app: tauri::AppHandle<R>, icon_png: Vec<u8>) -> Result<(), String> {
+fn set_application_icon<R: tauri::Runtime>(app: tauri::AppHandle<R>, icon_png: Vec<u8>) -> Result<(), String> {
     if icon_png.len() > 2 * 1024 * 1024 || !icon_png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("The release channel icon is not a valid PNG image.".to_string());
     }
+    let icon = tauri::image::Image::from_bytes(&icon_png)
+        .map_err(|_| "The desktop app icon could not be decoded.".to_string())?;
+    for window in app.webview_windows().values() {
+        let _ = window.set_icon(icon.clone());
+    }
     #[cfg(target_os = "macos")]
     {
+        *MACOS_ACTIVE_APP_ICON.get_or_init(|| Mutex::new(None))
+            .lock()
+            .map_err(|_| "The macOS app icon state is unavailable.".to_string())? = Some(icon_png.clone());
+        for window in app.webview_windows().values() {
+            set_macos_titlebar_app_icon(window, &icon_png);
+        }
         let (sender, receiver) = std::sync::mpsc::channel();
         app.run_on_main_thread(move || {
             let _ = sender.send(unsafe { set_macos_dock_icon(&icon_png) });
@@ -1744,6 +1793,39 @@ fn set_release_channel_icon<R: tauri::Runtime>(app: tauri::AppHandle<R>, icon_pn
     #[cfg(not(target_os = "macos"))]
     let _ = (app, icon_png);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+static MACOS_ACTIVE_APP_ICON: OnceLock<Mutex<Option<Vec<u8>>>> = OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn macos_active_app_icon() -> Vec<u8> {
+    MACOS_ACTIVE_APP_ICON
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|icon| icon.clone())
+        .unwrap_or_else(|| include_bytes!("../icons/icon.png").to_vec())
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_titlebar_app_icon<R: tauri::Runtime>(window: &WebviewWindow<R>, icon_png: &[u8]) {
+    let logo = icon_png.to_vec();
+    let result = window.with_webview(move |webview| unsafe {
+        use objc2::AnyThread;
+        use objc2_app_kit::{NSImage, NSWindow, NSWindowButton};
+        use objc2_foundation::{NSData, NSSize};
+
+        let native_window = &*(webview.ns_window() as *mut NSWindow);
+        let Some(icon_button) = native_window.standardWindowButton(NSWindowButton::DocumentIconButton) else { return; };
+        let data = NSData::dataWithBytes_length(logo.as_ptr().cast(), logo.len());
+        let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else { return; };
+        image.setSize(NSSize::new(18.0, 18.0));
+        icon_button.setImage(Some(&image));
+    });
+    if let Err(error) = result {
+        eprintln!("[ARC Studio] Could not update the macOS title bar icon: {error}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -2070,10 +2152,20 @@ struct MainWindowLaunch {
     startup_project_files: String,
     startup_project_id: String,
     startup_menu_action: Option<String>,
+    startup_safe_mode: Option<bool>,
 }
 const DISCORD_APPLICATION_ID: &str = "1559947417699360821";
 const ARC_GITHUB_URL: &str = "https://github.com/relentiousdragon/arc-studio";
-const NIGHTLY_RPC_ICON_URL: &str = "https://raw.githubusercontent.com/relentiousdragon/arc-studio/main/packages/studio-desktop/src-tauri/icons/nightly-icon.png";
+const RPC_ICON_BASE_URL: &str = "https://raw.githubusercontent.com/relentiousdragon/arc-studio/main/packages/studio-client/public/theme-icons";
+
+fn discord_presence_icon_url(icon_key: &str) -> Result<String, String> {
+    let safe_key = match icon_key {
+        "default" | "nightly" | "cappuccino" | "crimson" | "neon-chiral" | "midnight"
+        | "sunset" | "retro" | "monotone" | "kawaii" => icon_key,
+        _ => return Err("Choose a supported ARC Studio icon.".to_string()),
+    };
+    Ok(format!("{RPC_ICON_BASE_URL}/{safe_key}-512.png"))
+}
 
 #[tauri::command]
 fn update_discord_presence(
@@ -2082,10 +2174,12 @@ fn update_discord_presence(
     state_text: String,
     activity_type: u8,
     button_label: String,
+    icon_key: String,
 ) -> Result<(), String> {
     let details = presence_text(&details);
     let state_text = presence_text(&state_text);
     let button_label = presence_text(&button_label);
+    let icon_url = discord_presence_icon_url(&icon_key)?;
     let activity_type = match activity_type {
         0 => activity::ActivityType::Playing,
         2 => activity::ActivityType::Listening,
@@ -2118,13 +2212,8 @@ fn update_discord_presence(
     if !button_label.is_empty() {
         activity = activity.buttons(vec![activity::Button::new(button_label, ARC_GITHUB_URL)]);
     }
-    if build_release_channel() == "nightly" {
-        activity = activity.assets(
-            activity::Assets::new()
-                .large_image(NIGHTLY_RPC_ICON_URL)
-                .large_text("ARC Studio Nightly"),
-        );
-    }
+    let image_label = if icon_key == "nightly" { "ARC Studio Nightly" } else { "ARC Studio" };
+    activity = activity.assets(activity::Assets::new().large_image(icon_url).large_text(image_label));
     if client.set_activity(activity).is_err() {
         if let Some(mut client) = connection.take() {
             let _ = client.close();
@@ -2291,7 +2380,7 @@ fn set_macos_editor_titlebar_logo<R: tauri::Runtime>(window: &WebviewWindow<R>, 
         let Some(icon_button) = native_window.standardWindowButton(NSWindowButton::DocumentIconButton) else { return; };
         icon_button.setHidden(!show_without_project && !has_project_folder);
 
-        let logo = include_bytes!("../icons/icon.png");
+        let logo = macos_active_app_icon();
         let data = NSData::dataWithBytes_length(logo.as_ptr().cast(), logo.len());
         let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
             eprintln!("[ARC Studio] Could not load the macOS titlebar logo image.");
@@ -2681,9 +2770,11 @@ fn main() {
             get_local_session_token,
             save_local_session_token,
             delete_local_session_token,
-            set_release_channel_icon,
+            set_application_icon,
             read_arc_project_file,
             read_arc_graph_file,
+            read_arc_theme_file,
+            read_arc_asset_file,
             begin_graph_export,
             write_graph_export_chunk,
             finish_graph_export,
@@ -2769,11 +2860,16 @@ fn main() {
             let release_channel = build_release_channel();
             let startup_project_files = std::env::args_os().skip(1)
                 .map(PathBuf::from)
-                .filter(|path| is_arc_project_path(path) || is_arc_graph_path(path))
+                .filter(|path| is_arc_project_path(path) || is_arc_graph_path(path) || is_arc_theme_path(path) || is_arc_asset_path(path))
                 .map(|path| js_string_literal(&path.to_string_lossy()))
                 .collect::<Vec<_>>()
                 .join(",");
             let startup_args = std::env::args_os().skip(1).collect::<Vec<_>>();
+            let startup_safe_mode = startup_args.iter().find_map(|argument| match argument.to_str() {
+                Some("--safe-mode=1") => Some(true),
+                Some("--safe-mode=0") => Some(false),
+                _ => None,
+            });
             let startup_menu_action = startup_args.iter().find_map(|argument| desktop_menu_action_argument(argument));
             let startup_project_id = startup_args.windows(2)
                 .find(|pair| pair[0] == "--arc-project-id")
@@ -2783,6 +2879,10 @@ fn main() {
                 .unwrap_or_else(|| "null".to_string());
             let _boot_window = WebviewWindowBuilder::new(app, "boot", WebviewUrl::App("boot.html".into()))
                 .title("ARC Studio")
+                .initialization_script(format!(
+                    "window.__ARC_STUDIO_CONFIG__ = Object.freeze({{ desktop: true, releaseChannel: {} }});",
+                    js_string_literal(build_release_channel())
+                ))
                 .inner_size(240.0, 200.0)
                 .resizable(false)
                 .maximizable(false)
@@ -2805,6 +2905,7 @@ fn main() {
                 startup_project_files,
                 startup_project_id,
                 startup_menu_action,
+                startup_safe_mode,
             };
             if cfg!(debug_assertions) {
                 let callback_handle = handle.clone();
@@ -2869,6 +2970,7 @@ fn create_main_window<R: tauri::Runtime>(
         startup_project_files,
         startup_project_id,
         startup_menu_action,
+        startup_safe_mode,
     } = launch;
     let create_result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let mut window_config = window_config;
@@ -2896,8 +2998,9 @@ fn create_main_window<R: tauri::Runtime>(
             .as_deref()
             .map(js_string_literal)
             .unwrap_or_else(|| "null".to_string());
+        let startup_safe_mode = startup_safe_mode.map(|enabled| enabled.to_string()).unwrap_or_else(|| "null".to_string());
         let init_script = format!(
-            "window.__ARC_STUDIO_CONFIG__ = Object.freeze({{ desktop: true, windowId: {}, windowLabel: {}, platform: {}, target: {}, releaseChannel: {}, localUsername: {}, apiBaseUrl: {}, startupError: {}, startupProjectId: {} }}); window.__ARC_STUDIO_OPEN_FILES__ = [{}]; window.__ARC_STUDIO_MENU_ACTION__ = {};",
+            "window.__ARC_STUDIO_CONFIG__ = Object.freeze({{ desktop: true, windowId: {}, windowLabel: {}, platform: {}, target: {}, releaseChannel: {}, localUsername: {}, apiBaseUrl: {}, startupError: {}, startupProjectId: {}, safeMode: {} }}); window.__ARC_STUDIO_OPEN_FILES__ = [{}]; window.__ARC_STUDIO_MENU_ACTION__ = {};",
             js_string_literal("main"),
             js_string_literal("main"),
             js_string_literal(platform),
@@ -2907,6 +3010,7 @@ fn create_main_window<R: tauri::Runtime>(
             api_base_url,
             startup_error,
             startup_project_id,
+            startup_safe_mode,
             startup_project_files,
             startup_menu_action
         );
@@ -2964,7 +3068,7 @@ fn create_main_window<R: tauri::Runtime>(
             let next_size = match event {
                 WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                     if let Some(window) = app_handle.get_webview_window(&window_label) {
-                        for path in paths.iter().filter(|path| is_arc_project_path(path) || is_arc_graph_path(path)) {
+                        for path in paths.iter().filter(|path| is_arc_project_path(path) || is_arc_graph_path(path) || is_arc_theme_path(path) || is_arc_asset_path(path)) {
                             let path = js_string_literal(&path.to_string_lossy());
                             let script = format!("window.__ARC_STUDIO_OPEN_FILES__ ||= []; window.__ARC_STUDIO_OPEN_FILES__.push({path}); window.dispatchEvent(new CustomEvent('arc:desktop-file-opened', {{ detail: {path} }}));");
                             let _ = window.eval(&script);
