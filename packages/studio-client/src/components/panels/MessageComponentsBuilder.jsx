@@ -295,12 +295,14 @@ export function MessageComponentsBuilder({
     if (rows.length >= 5 || !canAddComponent) return;
     const newRow = createComponentRow();
     update([...rows, newRow]);
+    onFocusRow?.(newRow.id, null);
   };
 
   const addButton = (row) => {
     if (row.components.length >= maxControlsPerRow || !canAddComponent) return;
     const newBtn = createMessageButton('primary', `Button ${row.components.length + 1}`);
     patchRow(row.id, { components: [...row.components, newBtn] });
+    onFocusRow?.(row.id, newBtn.id);
     setSelected(newBtn.id);
   };
 
@@ -308,6 +310,7 @@ export function MessageComponentsBuilder({
     if (!canAddComponent) return;
     const newSelect = createStringSelect();
     patchRow(row.id, { components: [newSelect] });
+    onFocusRow?.(row.id, newSelect.id);
     setSelected(newSelect.id);
   };
 
@@ -315,6 +318,7 @@ export function MessageComponentsBuilder({
     if (!allowOverflowMenus || !canAddOverflowMenu || row.components.length >= maxControlsPerRow || row.components.some((component) => SELECT_COMPONENT_TYPES[component.type])) return;
     const menu = createOverflowMenu();
     patchRow(row.id, { components: [...row.components, menu] });
+    onFocusRow?.(row.id, menu.id);
     setSelected(menu.id);
   };
 
