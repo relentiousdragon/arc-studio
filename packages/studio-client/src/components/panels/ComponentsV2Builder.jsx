@@ -353,7 +353,13 @@ export function ComponentsV2Builder({ value = [], focusedBlockId = null, focused
     </div>
     {!focusOnly && !layout.length && <div className="v2-empty-state">Add a block to start building this message.</div>}
     <div className="v2-block-list">{visibleLayout.map((block) => <section className={`v2-block-card ${expandedBlockId === block.id ? 'is-expanded' : ''}`} id={`v2_block_${block.id}`} data-editor-validation-target={block.id} key={block.id}>
-      <header onClick={() => setExpandedBlockId((current) => current === block.id ? null : block.id)}><strong>{(layout.indexOf(block) >= 0 ? `${layout.indexOf(block) + 1}. ` : '')}{({ text_display: 'Text Display', media_gallery: 'Media Gallery', action_row: 'Action Row', collapsible: 'Collapsible' })[block.type] || block.type.replaceAll('_', ' ')}</strong><button type="button" title={`Remove ${block.type.replaceAll('_', ' ')}`} aria-label={`Remove ${block.type.replaceAll('_', ' ')}`} onClick={(event) => { event.stopPropagation(); removeBlock(block.id); }}><Trash2 size={14} /></button></header>
+      <header onClick={() => setExpandedBlockId((current) => current === block.id ? null : block.id)}>
+        <strong>
+          {(layout.indexOf(block) >= 0 ? `${layout.indexOf(block) + 1}. ` : '')}{({ text_display: 'Text Display', media_gallery: 'Media Gallery', action_row: 'Action Row', collapsible: 'Collapsible' })[block.type] || block.type.replaceAll('_', ' ')}
+          {block.type === 'action_row' && <span className="v2-action-row-count">{(block.components || []).length}/5 controls</span>}
+        </strong>
+        <button type="button" title={`Remove ${block.type.replaceAll('_', ' ')}`} aria-label={`Remove ${block.type.replaceAll('_', ' ')}`} onClick={(event) => { event.stopPropagation(); removeBlock(block.id); }}><Trash2 size={14} /></button>
+      </header>
       {expandedBlockId === block.id && <div className="v2-block-fields">{debugMode && <small className="v2-help">Block ID: <code>{block.id}</code></small>}
       {block.type === 'text_display' && field('Text', block.content, (content) => setBlock(block.id, { content }), { as: 'textarea', rows: 3, maxLength: Math.max(0, Math.min(4000, textBudget - textCount + String(block.content || '').length)), placeholder: 'Write text or use {{variable}}' })}
       {block.type === 'section' && sectionFields(block, (patch) => setBlock(block.id, patch))}
@@ -381,7 +387,7 @@ export function ComponentsV2Builder({ value = [], focusedBlockId = null, focused
           onClick={() => setBlock(block.id, { items: [...asArray(block.items), { id: makeId(), label: `Item ${asArray(block.items).length + 1}`, description: '', expanded: false, components: [{ id: makeId(), type: 'text_display', content: '' }] }] })}
         ><Plus size={14} /> Add collapsible item</button>
       </div>}
-      {block.type === 'action_row' && <MessageComponentsBuilder rows={[{ id: block.id, components: block.components || [] }]} selectedComponentId={focusedComponentId} onSelectComponent={onSelectComponent} appEmojis={appEmojis} graphVariables={graphVariables} templateValuePaths={templateValuePaths} allowMultipleRows={false} fixedRowLabel="Action Row" allowOverflowMenus canAddComponent={hasGlobalCapacity} canAddOverflowMenu={componentCount + 2 <= componentBudget} canAddSelectMenuRow={canAddSelectMenuRow(block.id)} onAddSelectMenuRow={() => addSelectMenuRow(block.id)} onChange={(rows) => setBlock(block.id, { components: rows[0]?.components || [] })} desktopPointerDragFallback={desktopPointerDragFallback} />}
+      {block.type === 'action_row' && <MessageComponentsBuilder rows={[{ id: block.id, components: block.components || [] }]} selectedComponentId={focusedComponentId} onSelectComponent={onSelectComponent} appEmojis={appEmojis} graphVariables={graphVariables} templateValuePaths={templateValuePaths} allowMultipleRows={false} hideHeading hideFixedRowHeader allowOverflowMenus canAddComponent={hasGlobalCapacity} canAddOverflowMenu={componentCount + 2 <= componentBudget} canAddSelectMenuRow={canAddSelectMenuRow(block.id)} onAddSelectMenuRow={() => addSelectMenuRow(block.id)} onChange={(rows) => setBlock(block.id, { components: rows[0]?.components || [] })} desktopPointerDragFallback={desktopPointerDragFallback} />}
       </div>}
     </section>)}</div>
   </div>;
