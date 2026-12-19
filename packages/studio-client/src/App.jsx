@@ -8078,6 +8078,7 @@ export function App() {
   }, [openNextDroppedAsset]);
 
   const persistModalAsset = useCallback(async (nameOrStudio, modalData = null) => {
+    if (modalStudio && isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)) throw new Error('This popup modal studio is locked.');
     if (!authToken) throw new Error('Sign in before saving a modal to this workspace.');
     const modalPayload = modalData || (typeof nameOrStudio === 'object' && nameOrStudio?.modal ? nameOrStudio.modal : modalStudio?.modal);
     const providedName = typeof nameOrStudio === 'string' ? nameOrStudio : (typeof nameOrStudio === 'object' && nameOrStudio?.name ? nameOrStudio.name : modalStudio?.name || modalPayload?.title || 'Untitled modal');
@@ -8103,10 +8104,10 @@ export function App() {
     }
     arcEvents.emit('toast:notify', { title: 'Modal saved', message: `${name} saved to library.`, type: 'success' });
     return data.embed;
-  }, [authToken, embedAssets, modalStudio, updateStudioWorkspaceRoute]);
+  }, [authToken, embedAssets, modalStudio, studioLocks, updateStudioWorkspaceRoute]);
 
   const handleSaveEmbedStudio = useCallback(async () => {
-    if (!embedStudio) return;
+    if (!embedStudio || isStudioLockActive(studioLocks, embedStudio.projectId, embedStudio.graphId, embedStudio.collabId)) return;
     if (['node', 'components-node'].includes(embedStudio.mode)) {
       const nextNodes = activeNodes.map((node) => {
         if (node.id === embedStudio.nodeId) {
@@ -8170,10 +8171,10 @@ export function App() {
       } catch (error) { arcEvents.emit('toast:notify', { title: embedStudio.kind === 'components-v2' ? 'Components V2 not saved' : 'Embed not saved', message: error.message, type: 'error' }); return; }
     }
     setEmbedStudio(null);
-  }, [activeConnections, activeNodes, embedStudio, handleConnectionsChange, handleNodesChange, persistComponentsV2Asset, persistEmbedAsset]);
+  }, [activeConnections, activeNodes, embedStudio, handleConnectionsChange, handleNodesChange, persistComponentsV2Asset, persistEmbedAsset, studioLocks]);
 
   const handleSaveEmbedAsAsset = useCallback(async () => {
-    if (!embedStudio) return;
+    if (!embedStudio || isStudioLockActive(studioLocks, embedStudio.projectId, embedStudio.graphId, embedStudio.collabId)) return;
     try {
       const asset = await persistEmbedAsset({ ...embedStudio, id: null });
       arcEvents.emit('toast:notify', { title: 'Embed saved', message: `${asset.name} added to Embeds.`, type: 'success' });
@@ -8183,10 +8184,10 @@ export function App() {
         updateStudioWorkspaceRoute(embedStudio.collabId, route, asset.name);
       }
     } catch (error) { arcEvents.emit('toast:notify', { title: 'Embed not saved', message: error.message, type: 'error' }); }
-  }, [embedStudio, persistEmbedAsset, updateStudioWorkspaceRoute]);
+  }, [embedStudio, persistEmbedAsset, studioLocks, updateStudioWorkspaceRoute]);
 
   const handleSaveComponentsV2AsAsset = useCallback(async () => {
-    if (!embedStudio?.componentsV2Enabled) return;
+    if (!embedStudio?.componentsV2Enabled || isStudioLockActive(studioLocks, embedStudio.projectId, embedStudio.graphId, embedStudio.collabId)) return;
     const proposedName = await requestPrompt({
       title: 'Name Components V2 layout',
       subtitle: 'Add to the component library',
@@ -8211,11 +8212,11 @@ export function App() {
         updateStudioWorkspaceRoute(embedStudio.collabId, route, asset.name);
       }
     } catch (error) { arcEvents.emit('toast:notify', { title: 'Components V2 not saved', message: error.message, type: 'error' }); }
-  }, [embedStudio, persistComponentsV2Asset, requestPrompt, updateStudioWorkspaceRoute]);
+  }, [embedStudio, persistComponentsV2Asset, requestPrompt, studioLocks, updateStudioWorkspaceRoute]);
 
   const handleSaveEmbedShortcut = useCallback(async () => {
     const studio = embedStudioRef.current;
-    if (!studio) return false;
+    if (!studio || isStudioLockActive(studioLocks, studio.projectId, studio.graphId, studio.collabId)) return false;
     if (studio.mode === 'asset' && studio.id) {
       try {
         const isComponentsV2Asset = studio.kind === 'components-v2';
@@ -8271,12 +8272,12 @@ export function App() {
       if (studio.standaloneTab) updateStudioWorkspaceRoute(studio.collabId, route, asset.name);
     }
     return true;
-  }, [handleSaveEmbedStudio, persistComponentsV2Asset, persistEmbedAsset, persistGraph, requestConfirmation, requestPrompt, updateStudioWorkspaceRoute]);
+  }, [handleSaveEmbedStudio, persistComponentsV2Asset, persistEmbedAsset, persistGraph, requestConfirmation, requestPrompt, studioLocks, updateStudioWorkspaceRoute]);
   saveEmbedShortcutRef.current = handleSaveEmbedShortcut;
 
   const handleSaveTextStudio = useCallback(() => {
     const studio = discordTextStudio;
-    if (!studio) return false;
+    if (!studio || isStudioLockActive(studioLocks, studio.projectId, studio.graphId, studio.collabId)) return false;
     const text = String(studio.sharedDraft ?? studio.localDraft ?? studio.value ?? '');
     if (applyDiscordTextStudio(text) === false) return false;
     if (studio.parentBlockContext) {
@@ -8288,7 +8289,7 @@ export function App() {
       if (graph?.isDirty) persistGraph(graph);
     }, 0);
     return true;
-  }, [applyDiscordTextStudio, discordTextStudio, handleSaveEmbedShortcut, persistGraph]);
+  }, [applyDiscordTextStudio, discordTextStudio, handleSaveEmbedShortcut, persistGraph, studioLocks]);
 
   const handleDeleteEmbedAsset = useCallback(async (asset) => {
     if (!authToken) return;
@@ -10723,6 +10724,7 @@ export function App() {
             key={embedStudio.collabId || `${embedStudio.graphId}:${embedStudio.nodeId || embedStudio.id || embedStudio.kind || 'new'}`}
             desktopMode={desktopMode}
             debugMode={settings.debugMode === true}
+            readOnly={isStudioLockActive(studioLocks, embedStudio.projectId, embedStudio.graphId, embedStudio.collabId)}
             name={embedStudio.name}
             content={embedStudio.content || ''}
             blocks={embedStudio.blocks}
@@ -10795,7 +10797,7 @@ export function App() {
             contentType={discordTextStudio.contentType || ''}
             language={discordTextStudio.language || ''}
             value={discordTextStudio.value}
-            readOnly={Boolean(discordTextStudio.readOnly)}
+            readOnly={Boolean(discordTextStudio.readOnly) || isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, discordTextStudio.collabId)}
             plainText={Boolean(discordTextStudio.plainText)}
             standaloneTab={Boolean(discordTextStudio.standaloneTab)}
             initialViewState={studioViewStatesRef.current.get(discordTextStudio.collabId)}
@@ -10815,6 +10817,7 @@ export function App() {
             remoteCursors={textStudioCursors}
             onDraftChange={(draft, caret) => {
               const collabId = discordTextStudio.collabId;
+              if (isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, collabId)) return;
               const previous = textCollaborationRef.current.get(collabId) || { baseText: String(discordTextStudio.value || ''), localText: '', caret: 0 };
               textCollaborationRef.current.set(collabId, { ...previous, localText: String(draft), caret: Number(caret) || 0 });
               setDiscordTextStudio((current) => current?.collabId === collabId ? { ...current, localDraft: String(draft) } : current);
@@ -10866,6 +10869,7 @@ export function App() {
           {modalStudioOpenForActiveGraph && <StudioErrorGuard name="Popup Studio" onRecover={() => { setModalStudio(null); if (modalStudio.standaloneTab) clearStudioWorkspaceTab(modalStudio.collabId); }}><PopupModalStudioView
             key={modalStudio.collabId || `${modalStudio.projectId}:${modalStudio.graphId}:${modalStudio.nodeId || modalStudio.id || 'new'}`}
             mode={modalStudio.mode || 'node'}
+            readOnly={isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)}
             standaloneTab={Boolean(modalStudio.standaloneTab)}
             initialViewState={studioViewStatesRef.current.get(modalStudio.collabId)}
             pendingImportFile={modalStudio.pendingImportFile}
@@ -10874,7 +10878,7 @@ export function App() {
             onOpenImportedAsset={routeStudioImportToNewTab}
             onViewStateChange={(viewState) => studioViewStatesRef.current.set(modalStudio.collabId, viewState)}
             assetName={modalStudio.name || ''}
-            onNameChange={(name) => { setModalStudio((current) => { if (!current) return current; const next = { ...current, name, isDirty: true }; const draft = { name, modal: next.modal || {} }; if (current.collabId) sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft }); return next; }); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
+            onNameChange={(name) => { if (isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)) return; setModalStudio((current) => { if (!current) return current; const next = { ...current, name, isDirty: true }; const draft = { name, modal: next.modal || {} }; if (current.collabId) sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft }); return next; }); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
             onSaveAsset={persistModalAsset}
             graphName={activeGraph?.name || 'Untitled graph'}
             nodeName={modalStudio.nodeName}
