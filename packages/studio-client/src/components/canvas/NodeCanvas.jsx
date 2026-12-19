@@ -42,6 +42,10 @@ const AUTO_REDUCED_GRAPH_WIRE_LIMIT = 10;
 const AUTO_GRAPH_WIRE_LIMIT = 20;
 const QUALITY_GRAPH_WIRE_LIMIT = 30;
 const FANOUT_WIRE_OPACITIES = [0.48, 0.62, 0.76];
+const truncateWarningMenuLabel = (label, maxLength = 56) => {
+  const characters = Array.from(label);
+  return characters.length > maxLength ? `${characters.slice(0, maxLength - 1).join('')}…` : label;
+};
 const CANVAS_SCROLLABLE_SELECTOR = 'textarea, .canvas-tag-group-members, .canvas-timeline-list, .node-attachment-list, .embed-config, .embed-node-builder, .property-suggest-menu, .attachment-url-suggestions, [data-canvas-scroll]';
 const NODE_CULL_OVERSCAN_MIN = 520;
 const NODE_CULL_OVERSCAN_MAX = 1120;
@@ -5845,8 +5849,8 @@ const previewOutput = (node, outputId, seen = new Set()) => {
             if (!currentWarnings.length && !ignoredWarnings.length) return null;
             return <>
               <div className="context-menu-heading" data-native-submenu>Graph warnings</div>
-              {currentWarnings.map((item) => <button key={`ignore-${item.nodeId}-${item.message}`} role="menuitem" title={item.message} onClick={() => { onSetGraphWarningIgnored?.(item, true); setContextMenu(null); }}><span className="context-menu-item-label">Ignore warning · {item.message}</span></button>)}
-              {ignoredWarnings.map((item) => <button key={`restore-${item.nodeId}-${item.message}`} role="menuitem" title={item.message} onClick={() => { onSetGraphWarningIgnored?.(item, false); setContextMenu(null); }}><span className="context-menu-item-label">Show warning · {item.message}</span></button>)}
+              {currentWarnings.map((item) => <button key={`ignore-${item.nodeId}-${item.message}`} role="menuitem" title={item.message} onClick={() => { onSetGraphWarningIgnored?.(item, true); setContextMenu(null); }}><span className="context-menu-item-label">{truncateWarningMenuLabel(`Ignore warning · ${item.message}`)}</span></button>)}
+              {ignoredWarnings.map((item) => <button key={`restore-${item.nodeId}-${item.message}`} role="menuitem" title={item.message} onClick={() => { onSetGraphWarningIgnored?.(item, false); setContextMenu(null); }}><span className="context-menu-item-label">{truncateWarningMenuLabel(`Show warning · ${item.message}`)}</span></button>)}
               <span hidden data-native-submenu-end aria-hidden="true" />
             </>;
           })()}
