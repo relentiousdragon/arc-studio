@@ -88,6 +88,7 @@ export function PopupModalStudioView({
   pendingImportFile = null,
   onPendingImportFileHandled,
   onImportResolved,
+  onOpenImportedAsset,
   onViewStateChange,
   assetName = '',
   onNameChange,
@@ -176,7 +177,7 @@ export function PopupModalStudioView({
       window.__arc?.events?.emit?.('toast:notify', { title: 'Asset export failed', message: error.message || 'Could not package this modal.', type: 'error' });
     }
   };
-  const importModal = async (file) => {
+  const importModal = async (file, routeToNewTab = false) => {
     try {
       if (!String(file.name || '').toLowerCase().endsWith('.asset.arc')) throw new Error('Choose an ARC asset file ending in .asset.arc.');
       if (file.size > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error('This asset exceeds the 140 MiB import limit.');
@@ -184,6 +185,7 @@ export function PopupModalStudioView({
       if (payload?.format !== 'arc-popup-modal' || payload.version !== 1 || !payload.modal || typeof payload.modal !== 'object') throw new Error('This is not a supported ARC popup modal asset.');
       if (payload.attachments !== undefined && !Array.isArray(payload.attachments)) throw new Error('This asset has an invalid attachment list.');
       if ((payload.attachments || []).length > 10) throw new Error('This asset contains more than 10 uploaded files.');
+      if (routeToNewTab && onOpenImportedAsset?.(file, 'popup-modal')) return;
       setPendingAssetImport({ payload, summary: getAssetImportSummary(file, payload, 'modal') });
     } catch (error) {
       window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not read this modal asset.', type: 'error' });
@@ -220,7 +222,7 @@ export function PopupModalStudioView({
     event.preventDefault();
     event.stopPropagation();
     const file = Array.from(event.dataTransfer.files || []).find((item) => String(item.name || '').toLowerCase().endsWith('.asset.arc'));
-    if (file) importModal(file);
+    if (file) importModal(file, true);
     else window.__arc?.events?.emit?.('toast:notify', { title: 'Unsupported asset', message: 'Drop a supported .asset.arc file into the studio.', type: 'error' });
   };
   const rememberFieldFocus = (event) => {
@@ -282,7 +284,7 @@ export function PopupModalStudioView({
           </>
         )}
       </div>
-      <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importModal(file); event.target.value = ''; }} />
+      <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importModal(file, true); event.target.value = ''; }} />
       <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
       <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Import popup modal asset" onClick={() => assetFileInputRef.current?.click()} title="Import a popup modal asset"><Upload size={16} /></button>
       <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Export popup modal asset" onClick={exportModal} title="Export this popup modal"><Download size={16} /></button>
