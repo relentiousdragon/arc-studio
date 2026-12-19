@@ -12,7 +12,7 @@ try { workspacePort = parse(readFileSync(resolve(repositoryRoot, '.env'), 'utf8'
 const serverPort = process.env.ARC_SERVER_PORT || workspacePort || process.env.PORT;
 const server = spawn(process.execPath, ['--watch', 'src/index.js'], {
   cwd: serverDirectory,
-  env: { ...process.env, ...(serverPort ? { PORT: serverPort } : {}), ARC_SERVER_ONLY: '1' },
+  env: { ...process.env, ...(serverPort ? { PORT: serverPort } : {}), ARC_SERVER_ONLY: '1', ARC_TRACE_LOGS: 'true' },
   stdio: 'inherit'
 });
 let stopping = false;
