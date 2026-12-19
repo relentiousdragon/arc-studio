@@ -1,3 +1,4 @@
+import { MessageFlags } from 'chezcord';
 import { validateDiscordSemanticValue } from '../../DiscordValueValidation.js';
 
 const MESSAGE_NODE_TYPES = new Set(['action_send_message', 'action_edit_message', 'action_delete_message', 'action_add_reaction', 'action_remove_reaction']);
@@ -94,7 +95,7 @@ export async function executeDiscordMessageNode(node, {
     } else {
       const payload = {};
       if (componentsV2) {
-        payload.flags = 32768;
+        payload.flags = MessageFlags.IS_COMPONENTS_V2;
         payload.components = components.components;
       } else {
         if (content) payload.content = content;
@@ -139,7 +140,7 @@ export async function executeDiscordMessageNode(node, {
   } else {
     const payload = {};
     if (componentsV2) {
-      payload.flags = 32768;
+      payload.flags = MessageFlags.IS_COMPONENTS_V2;
       payload.content = null;
       payload.embeds = [];
       payload.components = components.components;
