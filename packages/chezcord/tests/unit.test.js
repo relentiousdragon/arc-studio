@@ -6,11 +6,16 @@ import {
   GatewayOpcodes,
   ButtonStyles,
   ComponentTypes,
+  MessageFlags,
   MODIFY_COMPONENT_STYLE_OPTIONS,
   DISCORD_OBJECT_PROPERTIES,
   EmbedBuilder,
   ActionRowBuilder,
   ButtonBuilder,
+  CollapsibleBuilder,
+  CollapsibleItemBuilder,
+  MenuActionItemBuilder,
+  OverflowMenuBuilder,
   RateLimiter,
   DISCORD_ERROR_CODES,
   getDiscordErrorGuidance,
@@ -22,6 +27,20 @@ import {
   CDN
 } from '../src/index.js';
 import crypto from 'node:crypto';
+
+function stubGatewayBotFetch() {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = new URL(input);
+    if (!url.pathname.endsWith('/gateway/bot')) throw new Error(`Unexpected network request in unit test: ${url.pathname}`);
+    return new Response(JSON.stringify({
+      url: 'wss://gateway.discord.gg',
+      shards: 1,
+      session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  return () => { globalThis.fetch = originalFetch; };
+}
 
 describe('Constants & Bitfields', () => {
   test('Gateway Intents bitfield calculation', () => {
@@ -116,6 +135,33 @@ describe('Component Builders', () => {
     assert.equal(row.components[0].type, ComponentTypes.BUTTON);
     assert.equal(row.components[0].custom_id, 'btn_run');
     assert.equal(row.components[0].style, ButtonStyles.SUCCESS);
+  });
+
+  test('builds overflow menus and collapsible components with the new component types', () => {
+    const overflow = new OverflowMenuBuilder().addGroup({
+      label: 'Actions',
+      components: [
+        new MenuActionItemBuilder({ label: 'Open', custom_id: 'open' }),
+        new MenuActionItemBuilder({ label: 'Help', url: 'https://discord.com', style: 3 })
+      ]
+    });
+    const row = new ActionRowBuilder().addComponents(overflow).toJSON();
+    const collapsible = new CollapsibleBuilder([
+      new CollapsibleItemBuilder({ label: 'Details', expanded: false }).addComponents({ type: ComponentTypes.TEXT_DISPLAY, content: 'More info' })
+    ]).toJSON();
+
+    assert.equal(row.components[0].type, ComponentTypes.OVERFLOW_MENU);
+    assert.equal(row.components[0].groups[0].components[0].custom_id, 'open');
+    assert.equal(row.components[0].groups[0].components[1].url, 'https://discord.com');
+    assert.equal(collapsible.type, ComponentTypes.COLLAPSIBLE);
+    assert.equal(collapsible.items[0].components[0].content, 'More info');
+    assert.equal(MessageFlags.IS_COMPONENTS_V2, 1 << 15);
+  });
+
+  test('rejects invalid overflow menu and collapsible data', () => {
+    assert.throws(() => new MenuActionItemBuilder({ label: 'Broken' }).toJSON(), /custom ID/);
+    assert.throws(() => new OverflowMenuBuilder().toJSON(), /1 to 8 groups/);
+    assert.throws(() => new CollapsibleBuilder([{ label: 'Empty', components: [] }]).toJSON(), /at least one component/);
   });
 });
 
@@ -315,6 +361,7 @@ describe('Client & RESTClient', () => {
 
   test('reconnects without duplicate dispatches and removes shard listeners on destroy', async () => {
     const OriginalWebSocket = globalThis.WebSocket;
+    const restoreFetch = stubGatewayBotFetch();
     const sockets = [];
     class MockWebSocket {
       static OPEN = 1;
@@ -369,11 +416,13 @@ describe('Client & RESTClient', () => {
     } finally {
       client.destroy();
       globalThis.WebSocket = OriginalWebSocket;
+      restoreFetch();
     }
   });
 
   test('replacing a login disposes the previous Gateway shard', async () => {
     const OriginalWebSocket = globalThis.WebSocket;
+    const restoreFetch = stubGatewayBotFetch();
     const sockets = [];
     class MockWebSocket {
       static OPEN = 1;
@@ -407,6 +456,7 @@ describe('Client & RESTClient', () => {
     } finally {
       client.destroy();
       globalThis.WebSocket = OriginalWebSocket;
+      restoreFetch();
     }
   });
 
