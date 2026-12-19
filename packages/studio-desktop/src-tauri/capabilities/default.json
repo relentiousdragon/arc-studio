@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/capabilities.json",
   "identifier": "default",
   "description": "Core application access for the ARC Studio window.",
-  "windows": ["main", "arc-studio-console"],
+  "windows": ["main", "arc-studio-console", "arc-prompt-*"],
   "permissions": [
     "core:default",
     "core:event:default",
