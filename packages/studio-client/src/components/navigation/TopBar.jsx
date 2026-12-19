@@ -29,7 +29,7 @@ function getCollaboratorColor(userId) {
 export function TopBar({
   tabs = [], loadingGraphIds = [], isWorkspaceLoading = false, graphTabStatuses = new Map(), projectCollaborators = [], activeTabId, studioTab = null, studioTabs = null, activeStudioTabId = null, saveFeedbackGraphId, hideGraphSave = false, botStatus = 'DISCONNECTED', botProfile, currentUser, graphTemplates = [], defaultGraphId = 'tab_slash_help',
   desktopMode = false, localWorkspace = false, workspaceLabel = '', activeProjectId = '', activeProjectName = '', uploadProgress = null, shortcutPlatform = 'windows', shortcuts = {}, canManageTeam = false,
-  isLocked = false, onToggleLock, onSelectTab, onSelectStudioTab, onCloseStudioTab, onFollowCollaborator,
+  isLocked = false, lockLabel = 'canvas', onToggleLock, onSelectTab, onSelectStudioTab, onCloseStudioTab, onFollowCollaborator,
   onAddTab, onAddBlankGraph, onAddFunctionGraph, onNewEmbed, onUseTemplate, onCloseTab, onSaveGraph, onRenameGraph, onDuplicateGraph, onSetDefault, onOpenSettings, onOpenUsers, onLogout,
   onOpenBotSettings, onStartBot, onStopBot, onUndo, onRedo, canUndo = false, canRedo = false, onValidate, validationStatus = 'warning', validationErrors = 0, validationWarnings = 0, onSwitchWorkspace, networkOnline = true, appUpdate = null, downloadedUpdateReady = null, updateInstalling = false, serverUpdateAvailable = false, onOpenStudioUpdate
 }) {
@@ -44,6 +44,7 @@ export function TopBar({
   const shortcutModifier = shortcutPlatform === 'macos' ? '⌘' : 'Ctrl';
   const redoShortcut = shortcutPlatform === 'macos' ? `${shortcutModifier} + Shift + Z` : `${shortcutModifier} + Y`;
   const connected = botStatus === 'ONLINE';
+  const lockTitle = !onToggleLock ? `Editing ${lockLabel} is unavailable` : `${isLocked ? 'Unlock' : 'Lock'} ${lockLabel}${lockLabel === 'canvas' ? '' : ' for everyone'}`;
   const statusLabel = connected ? 'Connected' : botStatus === 'CONNECTING' ? 'Connecting' : botStatus === 'ERROR' ? 'Error' : 'Offline';
   const visibleStudioTabs = studioTabs || (studioTab ? [studioTab] : []);
   const studioTabsBeforeGraph = new Map();
@@ -233,7 +234,7 @@ export function TopBar({
         </div>
 
         <span className="topbar-separator" />
-        <button className={`topbar-icon-button ${isLocked ? 'is-selected' : ''}`} onClick={onToggleLock} title={isLocked ? 'Unlock canvas' : 'Lock canvas'} aria-label={isLocked ? 'Unlock canvas' : 'Lock canvas'}>
+        <button className={`topbar-icon-button ${isLocked ? 'is-selected' : ''}`} onClick={onToggleLock} title={lockTitle} aria-label={lockTitle} disabled={!onToggleLock}>
           {isLocked ? <LockKeyhole size={16} /> : <LockOpen size={16} />}
         </button>
         {uploadProgress && <div className="topbar-upload-progress" role="status" aria-live="polite"><span>Uploading attachments</span><progress max="100" value={uploadProgress.percent} /><b>{uploadProgress.percent}%</b></div>}
