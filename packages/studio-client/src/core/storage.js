@@ -2,6 +2,13 @@ function isDesktopRuntime() {
   return Boolean(window.__ARC_STUDIO_CONFIG__?.desktop);
 }
 const WINDOW_CONTEXT_KEYS = new Set(['arc_workspace_mode', 'arc_remote_workspace_url', 'arc_remote_workspace_name']);
+const SAFE_MODE_TRANSIENT_KEYS = new Set(['arc_editor_settings', 'arc_theme', 'arc_color_theme', 'arc_color_theme_choice', 'arc_custom_theme', 'arc_dock_height', 'arc_ui_locked', 'arc_sidebar_widths']);
+
+function safeModeBlocksPersistence(key) {
+  if (!SAFE_MODE_TRANSIENT_KEYS.has(key)) return false;
+  try { return localStorage.getItem('arc_safe_mode') === 'true'; }
+  catch { return false; }
+}
 
 function windowStorageKey(key) {
   if (!isDesktopRuntime()) return key;
@@ -54,6 +61,7 @@ export function readAppStorage(key, fallback = null) {
 }
 
 export function writeAppStorage(key, value) {
+  if (safeModeBlocksPersistence(key)) return false;
   try { localStorage.setItem(workspaceStorageKey(key), value); return true; }
   catch { return false; }
 }
