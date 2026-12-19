@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileVideo, Image as ImageIcon, MessageSquare, Layers, Save, Bot, Moon, Sun, Upload, Download, Send, X, Plus, ZoomIn, MoreHorizontal } from 'lucide-react';
 import { createEmbedBlock, EmbedNodeBuilder, getEmbedBlocks } from '../nodes/EmbedNodeBuilder.jsx';
 import { CharacterLimit } from '../ui/Inputs.jsx';
-import { createComponentRow, createMessageButton, createStringSelect, MessageComponentsBuilder, parseDiscordEmoji, renderComponentEmoji, toDiscordComponents } from './MessageComponentsBuilder.jsx';
+import { createComponentRow, createMessageButton, createStringSelect, MessageComponentsBuilder, parseDiscordEmoji, renderComponentEmoji, SELECT_COMPONENT_TYPES, toDiscordComponents } from './MessageComponentsBuilder.jsx';
 import { ComponentsV2Builder, countV2Attachments, countV2Components, createComponentsV2Block } from './ComponentsV2Builder.jsx';
 import { TemplateSyntaxHelp } from '../ui/TemplateSyntaxHelp.jsx';
 import { Modal } from '../ui/Modal.jsx';
@@ -2036,6 +2036,71 @@ export function EmbedStudioView({
       {onRemove && <PreviewRemoveButton label="overflow menu" onClick={onRemove} />}
     </div>;
   };
+  const renderSelectMenuPreview = (component, componentId, key, onActivate) => {
+    const isExpanded = expandedSelectMenuId === componentId;
+    const selectedVal = selectedMenuValues[componentId];
+    const selectedOption = component.options?.find((option) => option.value === selectedVal);
+    const hasConfiguredOptions = component.type === 'string_select';
+    return <div
+      key={key}
+      className={`discord-message-select ${isExpanded ? 'is-expanded' : ''}`}
+      onClick={(event) => {
+        onActivate?.(event);
+        setExpandedSelectMenuId((previous) => previous === componentId ? null : componentId);
+      }}
+      title={isExpanded ? 'Click to close menu' : 'Click to preview select menu options'}
+    >
+      <div className="discord-select-trigger">
+        <span className="discord-select-placeholder">
+          {selectedOption ? (
+            <span className="discord-select-selected-val">
+              {selectedOption.emoji && <span className="discord-select-item-emoji">{renderDiscordFormattedText(selectedOption.emoji)}</span>}
+              {renderDiscordFormattedText(selectedOption.label || selectedOption.value)}
+            </span>
+          ) : (
+            component.placeholder || 'Select an option…'
+          )}
+        </span>
+        <span className="discord-select-chevron">{isExpanded ? '⌃' : '⌄'}</span>
+      </div>
+      {isExpanded && (
+        <div className="discord-preview-select-popover" onClick={(event) => event.stopPropagation()}>
+          {hasConfiguredOptions && component.options?.length ? component.options.map((option, index) => {
+            const isOptionSelected = selectedVal === option.value;
+            return <div
+              key={option.id || index}
+              className={`discord-preview-select-item ${isOptionSelected ? 'is-selected' : ''}`}
+              onClick={() => {
+                setSelectedMenuValues((previous) => ({ ...previous, [componentId]: option.value }));
+                setExpandedSelectMenuId(null);
+              }}
+            >
+              {option.emoji && <span className="discord-select-item-emoji">{renderDiscordFormattedText(option.emoji)}</span>}
+              <div className="discord-select-item-text">
+                <strong className="discord-select-item-label">{renderDiscordFormattedText(option.label || option.value)}</strong>
+                {option.description && <span className="discord-select-item-desc">{renderDiscordFormattedText(option.description)}</span>}
+              </div>
+              {isOptionSelected && <span className="discord-select-item-check">✓</span>}
+            </div>;
+          }) : (
+            <div className="discord-preview-select-empty">
+              <span>{hasConfiguredOptions ? 'No options configured yet' : 'Options are provided by Discord'}</span>
+              {hasConfiguredOptions && <button
+                type="button"
+                className="discord-preview-add-opt-link"
+                onClick={() => {
+                  setExpandedSelectMenuId(null);
+                  if (component.id) focusComponent(component.id);
+                }}
+              >
+                Configure in inspector
+              </button>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>;
+  };
   const renderV2Block = (block, key) => {
     if (block.type === 'text_display') return String(block.content || '').trim()
       ? <div className="discord-v2-text is-interactive" key={key} title="Click to edit text" onClick={() => openV2TextEditor(block.id)}>{renderDiscordFormattedText(block.content)}</div>
@@ -2105,7 +2170,7 @@ export function EmbedStudioView({
             {children.length ? children.map((child, childIndex) => {
               const issue = getV2Issue(child.id);
               return <div
-                className={`studio-preview-nested-block discord-v2-collapsible-child ${previewBlockClass(child.id, 'components-v2')}${child.type === 'section' ? ' is-v2-section-block' : ''}${child.type === 'text_display' && String(child.content || '').trim() ? ' is-text-display-filled' : ''}`}
+                className={`studio-preview-nested-block discord-v2-collapsible-child ${previewBlockClass(child.id, 'components-v2')}${child.type === 'action_row' ? ' is-action-row-block is-interactive' : ''}${child.type === 'section' ? ' is-v2-section-block' : ''}${child.type === 'text_display' && String(child.content || '').trim() ? ' is-text-display-filled' : ''}`}
                 key={child.id || `${itemId}_${childIndex}`}
                 data-preview-block-id={child.id}
                 data-preview-validation-target={child.id}
@@ -2135,17 +2200,26 @@ export function EmbedStudioView({
         else focusV2Block(block.id);
       }} onContextMenu={(event) => openV2ContainerContextMenu(event, block.id)}><PreviewRemoveButton label="container" onClick={() => removePreviewBlock('components-v2', block.id)} />{(block.children || []).length ? block.children.map((child, index) => {
         const issue = getV2Issue(child.id);
-        return <div className={`studio-preview-nested-block ${previewBlockClass(child.id, 'components-v2')}${child.type === 'section' ? ' is-v2-section-block' : ''}${child.type === 'text_display' && String(child.content || '').trim() ? ' is-text-display-filled' : ''}`} key={child.id || `${key}_${index}`} data-preview-block-id={child.id} data-preview-validation-target={child.id} data-preview-scope="components-v2" data-preview-parent-container-id={block.id} draggable={!desktopPointerDragFallback} onClick={(event) => { event.stopPropagation(); focusV2Block(child.id); }} onDragStart={(event) => startPreviewMove(event, 'components-v2', child.id)} onDragEnd={endPreviewMove}>{renderV2Block(child, `${key}_${index}`)}<PreviewRemoveButton label={child.type.replaceAll('_', ' ')} warning={issue} onWarningClick={() => focusV2Issue(issue)} onClick={() => removePreviewBlock('components-v2', child.id)} /></div>;
+        return <div className={`studio-preview-nested-block ${previewBlockClass(child.id, 'components-v2')}${child.type === 'action_row' ? ' is-action-row-block is-interactive' : ''}${child.type === 'section' ? ' is-v2-section-block' : ''}${child.type === 'text_display' && String(child.content || '').trim() ? ' is-text-display-filled' : ''}`} key={child.id || `${key}_${index}`} data-preview-block-id={child.id} data-preview-validation-target={child.id} data-preview-scope="components-v2" data-preview-parent-container-id={block.id} draggable={!desktopPointerDragFallback} onClick={(event) => { event.stopPropagation(); focusV2Block(child.id); }} onDragStart={(event) => startPreviewMove(event, 'components-v2', child.id)} onDragEnd={endPreviewMove}>{renderV2Block(child, `${key}_${index}`)}<PreviewRemoveButton label={child.type.replaceAll('_', ' ')} warning={issue} onWarningClick={() => focusV2Issue(issue)} onClick={() => removePreviewBlock('components-v2', child.id)} /></div>;
       }) : v2EmptyBlock('Empty container', 'Drag an eligible block here to add it')}</div>;
     }
     if (block.type === 'action_row') return <div className={`discord-action-row ${previewDropTarget?.id === block.id && previewDropTarget?.placement === 'inside' ? 'is-drop-target' : ''}`} key={key}>
       {(block.components || []).map((button, index) => button.type === 'overflow_menu'
         ? <div className={`discord-preview-component-wrap ${selectedComponentId === button.id ? 'is-selected' : ''}`} key={button.id || `${key}_${index}`}>{renderOverflowPreview(button, block.id, false, () => removePreviewComponent('components-v2', block.id, button.id, index))}</div>
-        : <div className={`discord-preview-component-wrap ${selectedComponentId === button.id ? 'is-selected' : ''}`} key={button.id || `${key}_${index}`}>
+        : SELECT_COMPONENT_TYPES[button.type]
+          ? <div className={`discord-preview-component-wrap ${selectedComponentId === button.id ? 'is-selected' : ''}`} key={button.id || `${key}_${index}`}>
+            {renderSelectMenuPreview(button, button.id || `${key}_select_${index}`, `${key}_select_${index}`, (event) => {
+              event.stopPropagation();
+              focusV2Block(block.id);
+              setSelectedComponentId(button.id || null);
+            })}
+            <PreviewRemoveButton label="select menu" onClick={() => removePreviewComponent('components-v2', block.id, button.id, index)} />
+          </div>
+          : <div className={`discord-preview-component-wrap ${selectedComponentId === button.id ? 'is-selected' : ''}`} key={button.id || `${key}_${index}`}>
         <button type="button" className={`discord-message-btn is-style-${button.style || 'primary'}`} onClick={(event) => { event.stopPropagation(); openButtonEditor({ scope: 'components-v2', blockId: block.id, buttonId: button.id }, button); }} onContextMenu={(event) => { event.preventDefault(); openButtonEditor({ scope: 'components-v2', blockId: block.id, buttonId: button.id }, button); }}>{button.emoji && <span className="discord-btn-emoji">{renderComponentEmoji(button.emoji, appEmojis)}</span>}{renderDiscordFormattedText(button.label || 'Button')}{button.style === 'link' && <ExternalLink className="discord-btn-link-icon" size={14} aria-hidden="true" />}</button>
         <PreviewRemoveButton label="button" onClick={() => removePreviewComponent('components-v2', block.id, button.id, index)} />
       </div>)}
-      {(block.components || []).length < 5 && <button type="button" className="discord-preview-add-button" onClick={(event) => { event.stopPropagation(); addV2ButtonToRow(block.id); }}><Plus size={13} /> Button</button>}
+      {(block.components || []).length < 5 && !(block.components || []).some((component) => SELECT_COMPONENT_TYPES[component.type]) && <button type="button" className="discord-preview-add-button" onClick={(event) => { event.stopPropagation(); addV2ButtonToRow(block.id); }}><Plus size={13} /> Button</button>}
       {!(block.components || []).length && <span className="discord-preview-row-hint">Empty action row</span>}
       {previewDropTarget?.id === block.id && previewDropTarget?.hint && <span className="discord-preview-drop-hint">{previewDropTarget.hint}</span>}
     </div>;
@@ -2505,7 +2579,7 @@ export function EmbedStudioView({
 
                   {componentsV2Enabled && componentsV2Layout.map((block, index) => {
                     const issue = getV2Issue(block.id);
-                    return <div key={block.id || `v2_${index}`} className={`${previewBlockClass(block.id, 'components-v2')}${block.type === 'separator' ? ' is-separator-block' : ''}${block.type === 'section' ? ' is-v2-section-block' : ''}${block.type === 'text_display' && String(block.content || '').trim() ? ' is-text-display-filled' : ''}`} data-preview-block-id={block.id} data-preview-validation-target={block.id} data-preview-scope="components-v2" draggable={!desktopPointerDragFallback} onClick={(event) => { if (event.target.closest('button')) return; focusV2Block(block.id); }} onDragStart={(event) => startPreviewMove(event, 'components-v2', block.id)} onDragEnd={endPreviewMove}>{renderV2Block(block, block.id || `v2_${index}`)}{block.type !== 'container' && <PreviewRemoveButton label={block.type.replaceAll('_', ' ')} warning={issue} onWarningClick={() => focusV2Issue(issue)} onClick={() => removePreviewBlock('components-v2', block.id)} />}</div>;
+                    return <div key={block.id || `v2_${index}`} className={`${previewBlockClass(block.id, 'components-v2')}${block.type === 'action_row' ? ' is-action-row-block is-interactive' : ''}${block.type === 'separator' ? ' is-separator-block' : ''}${block.type === 'section' ? ' is-v2-section-block' : ''}${block.type === 'text_display' && String(block.content || '').trim() ? ' is-text-display-filled' : ''}`} data-preview-block-id={block.id} data-preview-validation-target={block.id} data-preview-scope="components-v2" draggable={!desktopPointerDragFallback} onClick={(event) => { if (event.target.closest('button')) return; focusV2Block(block.id); }} onDragStart={(event) => startPreviewMove(event, 'components-v2', block.id)} onDragEnd={endPreviewMove}>{renderV2Block(block, block.id || `v2_${index}`)}{block.type !== 'container' && <PreviewRemoveButton label={block.type.replaceAll('_', ' ')} warning={issue} onWarningClick={() => focusV2Issue(issue)} onClick={() => removePreviewBlock('components-v2', block.id)} />}</div>;
                   })}
 
                   {!componentsV2Enabled && content ? (
@@ -2676,7 +2750,7 @@ export function EmbedStudioView({
                     const row = toDiscordComponents([sourceRow], appEmojis)[0] || { components: [] };
 
                     return (
-                      <div className={`discord-action-row ${previewBlockClass(sourceRow?.id, 'components')} ${previewDropTarget?.id === sourceRow?.id && previewDropTarget?.placement === 'inside' ? 'is-drop-target' : ''}`} key={sourceRow?.id || rowIndex} data-preview-block-id={sourceRow?.id} data-preview-scope="components" draggable={Boolean(sourceRow?.id) && !desktopPointerDragFallback} onClick={() => sourceRow?.id && focusComponentRow(sourceRow.id)} onDragStart={(event) => sourceRow?.id && startPreviewMove(event, 'components', sourceRow.id)} onDragEnd={endPreviewMove}>
+                      <div className={`discord-action-row is-interactive ${previewBlockClass(sourceRow?.id, 'components')} ${previewDropTarget?.id === sourceRow?.id && previewDropTarget?.placement === 'inside' ? 'is-drop-target' : ''}`} key={sourceRow?.id || rowIndex} data-preview-block-id={sourceRow?.id} data-preview-scope="components" draggable={Boolean(sourceRow?.id) && !desktopPointerDragFallback} onClick={() => sourceRow?.id && focusComponentRow(sourceRow.id)} onDragStart={(event) => sourceRow?.id && startPreviewMove(event, 'components', sourceRow.id)} onDragEnd={endPreviewMove}>
                         {!row.components.length && <div className="discord-preview-empty-action-row">
                           <span>Action row {rowIndex + 1}</span>
                           <button type="button" className="discord-preview-add-button" onClick={(event) => { event.stopPropagation(); addButtonToRow(sourceRow.id); }}>
@@ -2714,79 +2788,7 @@ export function EmbedStudioView({
                             );
                           }
 
-                          const isExpanded = expandedSelectMenuId === componentId;
-                          const selectedVal = selectedMenuValues[componentId];
-                          const selectedOption = originalComponent?.options?.find((o) => o.value === selectedVal);
-
-                          return (
-                            <div
-                              key={componentId}
-                              className={`discord-message-select ${isExpanded ? 'is-expanded' : ''}`}
-                              onClick={() => setExpandedSelectMenuId((prev) => prev === componentId ? null : componentId)}
-                              title={isExpanded ? 'Click to close menu' : 'Click to preview select menu options'}
-                            >
-                              <div className="discord-select-trigger">
-                                <span className="discord-select-placeholder">
-                                  {selectedOption ? (
-                                    <span className="discord-select-selected-val">
-                                      {selectedOption.emoji && (
-                                        <span className="discord-select-item-emoji">{renderDiscordFormattedText(selectedOption.emoji)}</span>
-                                      )}
-                                      {renderDiscordFormattedText(selectedOption.label || selectedOption.value)}
-                                    </span>
-                                  ) : (
-                                    component.placeholder || 'Select an option…'
-                                  )}
-                                </span>
-                                <span className="discord-select-chevron">{isExpanded ? '⌃' : '⌄'}</span>
-                              </div>
-
-                              {isExpanded && (
-                                <div className="discord-preview-select-popover" onClick={(e) => e.stopPropagation()}>
-                                  {originalComponent?.options?.length ? (
-                                    originalComponent.options.map((opt, optIdx) => {
-                                      const isOptSelected = selectedVal === opt.value;
-                                      return (
-                                        <div
-                                          key={optIdx}
-                                          className={`discord-preview-select-item ${isOptSelected ? 'is-selected' : ''}`}
-                                          onClick={() => {
-                                            setSelectedMenuValues((prev) => ({ ...prev, [componentId]: opt.value }));
-                                            setExpandedSelectMenuId(null);
-                                          }}
-                                        >
-                                          {opt.emoji && (
-                                            <span className="discord-select-item-emoji">{renderDiscordFormattedText(opt.emoji)}</span>
-                                          )}
-                                          <div className="discord-select-item-text">
-                                            <strong className="discord-select-item-label">{renderDiscordFormattedText(opt.label || opt.value)}</strong>
-                                            {opt.description && (
-                                              <span className="discord-select-item-desc">{renderDiscordFormattedText(opt.description)}</span>
-                                            )}
-                                          </div>
-                                          {isOptSelected && <span className="discord-select-item-check">✓</span>}
-                                        </div>
-                                      );
-                                    })
-                                  ) : (
-                                    <div className="discord-preview-select-empty">
-                                      <span>No options configured yet</span>
-                                      <button
-                                        type="button"
-                                        className="discord-preview-add-opt-link"
-                                        onClick={() => {
-                                          setExpandedSelectMenuId(null);
-                                          originalComponent?.id && focusComponent(originalComponent.id);
-                                        }}
-                                      >
-                                        Configure in inspector
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
+                          return renderSelectMenuPreview(originalComponent || component, componentId, componentId);
                         })}
                         {row.components.length > 0 && row.components.length < 5 && !row.components.some((item) => item.type !== 2) && <button type="button" className="discord-preview-add-button" onClick={(event) => { event.stopPropagation(); addButtonToRow(sourceRow.id); }}><Plus size={13} /> Button</button>}
                         {previewDropTarget?.id === sourceRow?.id && previewDropTarget?.hint && <span className="discord-preview-drop-hint">{previewDropTarget.hint}</span>}
