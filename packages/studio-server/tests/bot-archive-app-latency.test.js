@@ -213,6 +213,47 @@ test('standalone bot export includes modular node schemas and their runtime depe
   assert.match(retrySchema, /"type": "action_web_retry"/);
 });
 
+test('standalone bot export includes project media conversion runtime only when needed', () => {
+  const archive = buildBotArchive([{
+    id: 'media-export',
+    nodes: [
+      { id: 'media', type: 'data_project_media', data: { asset_id: 'media_11111111-1111-4111-8111-111111111111' } },
+      { id: 'convert', type: 'action_media_to_base64', data: { format: 'base64' } }
+    ],
+    connections: []
+  }], [], [], {
+    mediaAssets: [{
+      id: 'media_11111111-1111-4111-8111-111111111111',
+      filename: 'sample.bin',
+      contentType: 'application/octet-stream',
+      size: 4,
+      sha256: createHash('sha256').update(Buffer.from([0, 1, 2, 255])).digest('hex'),
+      data: `data:application/octet-stream;base64,${Buffer.from([0, 1, 2, 255]).toString('base64')}`
+    }]
+  });
+  const entries = listZipEntries(archive);
+  const conversionRuntime = readZipEntry(archive, 'src/engine/nodes/runtime/project_media.js');
+  const mediaConstants = readZipEntry(archive, 'src/engine/ProjectMediaConstants.js');
+  const nodeIndex = readZipEntry(archive, 'src/engine/nodes/index.js');
+
+  assert.ok(entries.has('src/engine/nodes/runtime/project_media.js'));
+  assert.ok(entries.has('src/engine/ProjectMediaConstants.js'));
+  assert.ok(entries.has('src/engine/nodes/values-data/data_project_media.js'));
+  assert.ok(entries.has('src/engine/nodes/values-data/action_media_to_base64.js'));
+  assert.match(conversionRuntime, /ProjectMediaConstants\.js/);
+  assert.match(mediaConstants, /PROJECT_MEDIA_MAX_FILE_BYTES/);
+  assert.match(nodeIndex, /values-data\/data_project_media\.js/);
+  assert.ok(entries.has('media/media_11111111-1111-4111-8111-111111111111.bin'));
+
+  const minimalEntries = listZipEntries(buildBotArchive([{
+    id: 'media-runtime-not-needed',
+    nodes: [{ id: 'event', type: 'event_message_create', data: {} }],
+    connections: []
+  }]));
+  assert.ok(!minimalEntries.has('src/engine/nodes/runtime/project_media.js'));
+  assert.ok(!minimalEntries.has('src/engine/ProjectMediaConstants.js'));
+});
+
 test('standalone bot export packages only runtime modules required by graph node types', () => {
   const archive = buildBotArchive([{
     id: 'minimal-export',
