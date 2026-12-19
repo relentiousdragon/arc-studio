@@ -33,8 +33,17 @@ export function AnimatedDropdown({
   const uiScale = getArcUiScale();
   const themeRoot = globalThis.document?.querySelector('.app-root');
   const menuTheme = themeRoot?.getAttribute('data-theme') || globalThis.document?.documentElement?.getAttribute('data-theme') || 'dark';
+  const menuColorTheme = themeRoot?.getAttribute('data-color-theme') || globalThis.document?.documentElement?.getAttribute('data-color-theme') || 'default';
   const menuReleaseChannel = themeRoot?.getAttribute('data-release-channel') || globalThis.document?.documentElement?.getAttribute('data-release-channel') || 'stable';
   const menuFontScale = Number(themeRoot?.getAttribute('data-font-scale') || 100) / 100;
+  const dropdownThemeStyle = {};
+  if (open && typeof globalThis.getComputedStyle === 'function') {
+    const inheritedTheme = globalThis.getComputedStyle(rootRef.current || globalThis.document.documentElement);
+    for (const token of ['--panel', '--panel-hover', '--field', '--line', '--line-soft', '--line-strong', '--text', '--text-secondary', '--muted', '--faint', '--accent', '--accent-strong', '--accent-soft', '--shadow']) {
+      const value = inheritedTheme.getPropertyValue(token).trim();
+      if (value) dropdownThemeStyle[token] = value;
+    }
+  }
   const searchRequested = Boolean(searchable);
   const selected = options.find((option) => option.value === value);
   const selectedValues = multiple && Array.isArray(value) ? value.map(String) : [];
@@ -212,11 +221,12 @@ export function AnimatedDropdown({
       ref={menuRef}
       className="arc-dropdown-menu"
       data-theme={menuTheme}
+      data-color-theme={menuColorTheme}
       data-release-channel={menuReleaseChannel}
       id={`dropdown-${generatedId}`}
       role="listbox"
       aria-label={ariaLabel}
-      style={{ left: menuPosition?.left ?? -10000, top: menuPosition?.top ?? -10000, bottom: menuPosition?.bottom ?? 'auto', width: menuPosition?.width, maxHeight: menuPosition?.maxHeight, transform: `scale(${uiScale})`, transformOrigin: menuPosition?.placement === 'above' ? 'bottom left' : 'top left', '--arc-font-scale': menuFontScale, '--dropdown-options-height': `${menuPosition?.optionsHeight ?? 220}px` }}
+      style={{ ...dropdownThemeStyle, left: menuPosition?.left ?? -10000, top: menuPosition?.top ?? -10000, bottom: menuPosition?.bottom ?? 'auto', width: menuPosition?.width, maxHeight: menuPosition?.maxHeight, transform: `scale(${uiScale})`, transformOrigin: menuPosition?.placement === 'above' ? 'bottom left' : 'top left', '--arc-font-scale': menuFontScale, '--dropdown-options-height': `${menuPosition?.optionsHeight ?? 220}px` }}
       onPointerDown={(event) => { event.stopPropagation(); onPointerDown?.(event); }}
     >
       {menuPosition?.showSearch && <label className="arc-dropdown-search"><Search size={13} /><input ref={searchRef} value={query} onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }} onKeyDown={handleKeyDown} placeholder="Search…" aria-label="Search options" /></label>}
