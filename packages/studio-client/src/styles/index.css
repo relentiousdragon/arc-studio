@@ -22404,6 +22404,13 @@ body.is-resizing-dock .discord-text-studio {
   font-weight: 600;
 }
 
+.component-field .node-select .arc-dropdown-trigger {
+  height: 37px;
+  padding: 8px 11px;
+  font-family: inherit;
+  font-size: calc((13px) * var(--arc-font-scale, 1));
+}
+
 .component-inspector-footer {
   display: flex;
   align-items: center;
@@ -23058,7 +23065,7 @@ a.embed-preview-title:hover {
   align-items: center;
   flex-wrap: wrap;
   border-radius: 6px;
-  transition: outline-color .12s ease, background-color .12s ease;
+  transition: outline .12s ease, background-color .12s ease;
 }
 
 .discord-action-row.is-drop-target {
@@ -27236,6 +27243,12 @@ body.is-resizing-dock .popup-modal-studio {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
   border-radius: 5px;
+}
+
+.studio-preview-block.is-action-row-block.is-selected,
+.discord-action-row.studio-preview-block.is-selected {
+  outline-width: 1px;
+  outline-offset: 1px;
 }
 
 .studio-preview-block.is-drop-inside {
