@@ -6,6 +6,7 @@ import { GatewayIntentCatalog, normalizeGatewayIntentName } from 'chezcord/gatew
 import { TopBar } from './components/navigation/TopBar.jsx';
 import { NodeCanvas } from './components/canvas/NodeCanvas.jsx';
 import { ControlDock } from './components/dock/ControlDock.jsx';
+import { ThemeReviewModal } from './components/modals/ThemeReviewModal.jsx';
 import { onPageBlur } from './core/pageFocus.js';
 import { installNativeContextMenuBridge } from './core/nativeContextMenus.js';
 import { closeDesktopPrompts, isDesktopPromptActive, showDesktopPrompt } from './core/desktopPrompts.js';
@@ -13,7 +14,10 @@ import { ask as showNativeAsk, message as showNativeMessage } from '@tauri-apps/
 import { mergeRemoteCollaborationActions } from './core/collaborationActions.js';
 import { createCollaborationGraphPatch } from './core/collaborationGraphPatch.js';
 import { mergeCollaborativeValue } from './core/collaborationMerge.js';
-import { applyThemePreset, normalizeThemePreset, THEME_PRESETS } from './core/themeEngine.js';
+import { applyThemePreset, getAppIconAssetKey, getThemeIconPath, getThemeVisualEffects, normalizeThemePreset, THEME_PRESETS } from './core/themeEngine.js';
+import { MAX_THEME_FILE_BYTES, readThemeFileForReview, validateThemeDocument } from './core/customTheme.js';
+import { MAX_PORTABLE_ASSET_FILE_BYTES } from './core/portableAssetMedia.js';
+import { resolveSafeMode, setSafeMode } from './core/safeMode.js';
 import { DEFAULT_RENDERER_DEBUG_SETTINGS } from './core/canvasRendererDebugSettings.js';
 import { normalizeProjectName, suggestAvailableProjectName } from './core/projectNames.js';
 import { RenderErrorBoundary } from './components/ui/RenderErrorBoundary.jsx';
@@ -244,7 +248,7 @@ import { SelectionContextMenu } from './components/ui/SelectionContextMenu.jsx';
 import { SidebarResizeHandle } from './components/ui/SidebarResizeHandle.jsx';
 import { ReleaseNotes } from './components/ui/ReleaseNotes.jsx';
 import { arcEvents } from './core/ArcEvents.js';
-import { emitTo, listen as listenTauriEvent } from '@tauri-apps/api/event';
+import { emit, emitTo, listen as listenTauriEvent } from '@tauri-apps/api/event';
 import { apiUrl, normalizeWorkspaceUrl, studioWebSocketUrl } from './core/api.js';
 import { parseDesktopPasskeyCallback, peekDesktopPasskeyFlow, redeemDesktopPasskey, subscribeDesktopPasskeyCallbacks, subscribeDesktopPasskeyTickets } from './core/desktopPasskeys.js';
 import { probeInternetConnectivity } from './core/networkConnectivity.js';
@@ -304,10 +308,16 @@ const DEFAULT_SETTINGS = {
   snapshotRetentionHours: 12,
   uiSounds: false,
   themeColorNodeOutlines: false,
+  themePinWireColors: true,
+  highContrast: false,
+  appIconTheme: 'auto',
   themeCursorTrail: true,
   autoResizeDockOnScroll: true,
   showWorkspaceLatencyInStatusBar: true,
   desktopNotifications: true,
+  nativeContextMenus: true,
+  nativePromptWindows: true,
+  nativeDialogs: true,
   autoUpdateChecks: true,
   compactContextMenus: false,
   discordRpcEnabled: true,
@@ -369,7 +379,9 @@ function getShortcutHelpRows({ settings, desktopMode, localDesktopWorkspace, sho
   const shortcuts = settings?.shortcuts || {};
   const mod = shortcutPlatform === 'macos' ? '⌘' : 'Ctrl';
   const platform = shortcutPlatform || 'browser';
-  const binding = (name) => formatShortcut((desktopMode ? shortcuts[name] : null) || DEFAULT_SHORTCUTS[name], platform);
+  const binding = (name) => Object.prototype.hasOwnProperty.call(shortcuts, name)
+    ? (shortcuts[name] ? formatShortcut(shortcuts[name], platform) : 'Unassigned')
+    : formatShortcut(DEFAULT_SHORTCUTS[name], platform);
   return [
     ['New graph', binding('newGraph')],
     ['New blank graph', binding('newBlankGraph')],
@@ -381,7 +393,7 @@ function getShortcutHelpRows({ settings, desktopMode, localDesktopWorkspace, sho
     ['Next / previous find result', mod === '⌘' ? '⌘G / ⌘⇧G' : 'Ctrl+G / Ctrl+Shift+G'],
     ['Draw arrow', `${platform === 'macos' ? '⌥ Option' : 'Alt'} + Shift + drag`],
     ['Cut wires', `${platform === 'macos' ? '⌥ Option' : 'Alt'} + click or drag`],
-    ...(localDesktopWorkspace ? [['Arrange nodes', formatShortcut(shortcuts.arrangeNodes || DEFAULT_SHORTCUTS.arrangeNodes, platform)]] : []),
+    ...(localDesktopWorkspace ? [['Arrange nodes', binding('arrangeNodes')]] : []),
     ['Move nodes between colored sections', `${platform === 'macos' ? '⌥ Option' : 'Alt'} + drag`],
     ['Toggle Library', binding('toggleLibrary')],
     ['Open node search', binding('openSearch')],
@@ -391,9 +403,11 @@ function getShortcutHelpRows({ settings, desktopMode, localDesktopWorkspace, sho
     ['Connect / disconnect gateway', binding('connectGateway')],
     ['Rename selected node', binding('renameNode')],
     ['Reload ARC Studio', binding('reloadStudio')],
-    ...(localDesktopWorkspace ? [['Save graph', formatShortcut((desktopMode ? shortcuts.saveGraph : null) || DEFAULT_SHORTCUTS.saveGraph, platform)]] : []),
+    ...(localDesktopWorkspace || !desktopMode ? [['Save graph', binding('saveGraph')]] : []),
     ['Undo', binding('undo')],
-    ['Redo', formatShortcut((desktopMode && shortcuts.redo && shortcuts.redo !== DEFAULT_SHORTCUTS.redo ? shortcuts.redo : getDefaultShortcut('redo', platform)), platform)],
+    ['Redo', Object.prototype.hasOwnProperty.call(shortcuts, 'redo')
+      ? (!shortcuts.redo ? 'Unassigned' : formatShortcut(shortcuts.redo === DEFAULT_SHORTCUTS.redo ? getDefaultShortcut('redo', platform) : shortcuts.redo, platform))
+      : formatShortcut(getDefaultShortcut('redo', platform), platform)],
     ['Copy / paste selected node', `${mod} + C / V`],
     ['Increase / decrease UI scale', `${mod} + + / −`],
     ['Pan canvas', 'Space + drag']
@@ -949,6 +963,9 @@ function safeStorageGet(key, fallback = '') {
 }
 
 function safeStorageSet(key, value) {
+  try {
+    if (localStorage.getItem('arc_safe_mode') === 'true' && ['arc_editor_settings', 'arc_theme', 'arc_color_theme', 'arc_color_theme_choice', 'arc_custom_theme'].includes(key)) return;
+  } catch {}
   writeAppStorage(key, value);
 }
 
@@ -1136,6 +1153,8 @@ function writeStudioRouteParams(params, route) {
   }
 }
 export function App() {
+  const appIconRevisionRef = useRef(0);
+  const appIconUpdateQueueRef = useRef(Promise.resolve());
   useEffect(() => {
     const expandNativeTextLimit = (element) => {
       const tag = element?.tagName;
@@ -1172,10 +1191,10 @@ export function App() {
     return () => observer.disconnect();
   }, []);
   const desktopMode = Boolean(window.__ARC_STUDIO_CONFIG__?.desktop);
-  useEffect(() => {
-    if (!desktopMode) return undefined;
-    return installNativeContextMenuBridge();
-  }, [desktopMode]);
+  const intelMacDevDesktop = desktopMode
+    && import.meta.env.DEV
+    && window.__ARC_STUDIO_CONFIG__?.platform === 'macos'
+    && /^(?:x86_64|x64)-/.test(String(window.__ARC_STUDIO_CONFIG__?.target || ''));
   const desktopReleaseChannel = window.__ARC_STUDIO_CONFIG__?.releaseChannel === 'nightly' ? 'nightly' : 'stable';
   const initialBrowserRouteRef = useRef(null);
   if (!desktopMode && initialBrowserRouteRef.current === null) initialBrowserRouteRef.current = readBrowserStudioRoute();
@@ -1183,7 +1202,7 @@ export function App() {
   const browserProjectSwitchRef = useRef(false);
   const browserInitialRouteSettledRef = useRef(false);
   const browserStudioRestorePendingRef = useRef(Boolean(initialBrowserRouteRef.current?.studio?.kind));
-  const shortcutPlatform = window.__ARC_STUDIO_CONFIG__?.platform || (/Mac|iPhone|iPad/.test(navigator.platform) ? 'macos' : 'windows');
+  const shortcutPlatform = window.__ARC_STUDIO_CONFIG__?.platform || (/Mac|iPhone|iPad/.test(navigator.platform) ? 'macos' : /Linux/i.test(navigator.platform) ? 'linux' : 'windows');
   const macOSDesktop = desktopMode && shortcutPlatform === 'macos';
   const [workspaceMode, setWorkspaceMode] = useState(() => {
     try { return desktopMode && readWindowStorage('arc_workspace_mode') === 'remote' ? 'remote' : 'local'; }
@@ -1331,27 +1350,63 @@ export function App() {
     desktopStartupRevealRef.current = true;
     invoke('show_main_window_after_startup').catch(() => { desktopStartupRevealRef.current = false; });
   }, [desktopMode, desktopPasskeyBridgeState, isReady]);
-  const [theme, setTheme] = useState(getInitialTheme);
-  const [hasThemeChoice, setHasThemeChoice] = useState(hasSavedThemeChoice);
-  const [colorTheme, setColorTheme] = useState(() => normalizeThemePreset(readAppStorage('arc_color_theme')));
-  const [hasColorThemeChoice, setHasColorThemeChoice] = useState(hasSavedColorThemeChoice);
+  const [safeMode, setSafeModeState] = useState(resolveSafeMode);
+  const [theme, setTheme] = useState(() => safeMode ? (window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : getInitialTheme());
+  const [hasThemeChoice, setHasThemeChoice] = useState(() => !safeMode && hasSavedThemeChoice());
+  const [colorTheme, setColorTheme] = useState(() => safeMode ? 'default' : normalizeThemePreset(readAppStorage('arc_color_theme')));
+  const [hasColorThemeChoice, setHasColorThemeChoice] = useState(() => !safeMode && hasSavedColorThemeChoice());
+  const [customTheme, setCustomTheme] = useState(() => {
+    if (safeMode) return null;
+    try { return validateThemeDocument(JSON.parse(readAppStorage('arc_custom_theme', 'null'))); }
+    catch { return null; }
+  });
+  const customThemeSaveTimerRef = useRef(null);
+  useEffect(() => {
+    window.clearTimeout(customThemeSaveTimerRef.current);
+    if (safeMode || !customTheme) return undefined;
+    customThemeSaveTimerRef.current = window.setTimeout(() => {
+      safeStorageSet('arc_custom_theme', JSON.stringify(customTheme));
+    }, 250);
+    return () => window.clearTimeout(customThemeSaveTimerRef.current);
+  }, [customTheme, safeMode]);
   const hasColorThemeChoiceRef = useRef(hasColorThemeChoice);
   const [settings, setSettings] = useState(() => {
+    if (safeMode) return { ...DEFAULT_SETTINGS, uiSounds: desktopMode };
     const stored = readStoredJson('arc_editor_settings', { ...DEFAULT_SETTINGS, uiSounds: desktopMode });
     const { canvasRenderer: _removedRenderer, ...cleanSettings } = stored;
     const storedRendererDebug = stored.rendererDebug && typeof stored.rendererDebug === 'object' && !Array.isArray(stored.rendererDebug) ? stored.rendererDebug : {};
     const { showSocketHitAreas: _legacySocketHitAreas, ...cleanRendererDebug } = storedRendererDebug;
-    return { ...cleanSettings, rendererDebug: { ...DEFAULT_SETTINGS.rendererDebug, ...cleanRendererDebug } };
+    const nextSettings = { ...DEFAULT_SETTINGS, ...cleanSettings, rendererDebug: { ...DEFAULT_SETTINGS.rendererDebug, ...cleanRendererDebug } };
+    if (desktopMode && stored.nativeDesktopOptionsDefaultsVersion !== 1) {
+      nextSettings.nativeContextMenus = true;
+      nextSettings.nativePromptWindows = true;
+      nextSettings.nativeDialogs = true;
+      nextSettings.nativeDesktopOptionsDefaultsVersion = 1;
+      safeStorageSet('arc_editor_settings', JSON.stringify(nextSettings));
+    }
+    return nextSettings;
   });
+  useEffect(() => {
+    if (!desktopMode || settings.nativeContextMenus === false) return undefined;
+    return installNativeContextMenuBridge();
+  }, [desktopMode, settings.nativeContextMenus]);
   useEffect(() => {
     const stored = readStoredJson('arc_editor_settings', null);
     const storedRendererDebug = stored?.rendererDebug && typeof stored.rendererDebug === 'object' && !Array.isArray(stored.rendererDebug) ? stored.rendererDebug : {};
-    if (stored && (Object.hasOwn(stored, 'canvasRenderer') || Object.hasOwn(storedRendererDebug, 'showSocketHitAreas'))) {
+    if (!safeMode && stored && (Object.hasOwn(stored, 'canvasRenderer') || Object.hasOwn(storedRendererDebug, 'showSocketHitAreas'))) {
       safeStorageSet('arc_editor_settings', JSON.stringify(settings));
     }
   }, []);
   const uiScale = ['80', '90', '100', '110', '120', '130', '140'].includes(String(settings.uiScale)) ? String(settings.uiScale) : '100';
   const fontScale = ['80', '90', '100', '110', '120', '130', '140'].includes(String(settings.fontScale)) ? String(settings.fontScale) : '100';
+  const searchShortcutBinding = Object.hasOwn(settings.shortcuts || {}, 'openSearch')
+    ? settings.shortcuts.openSearch
+    : DEFAULT_SHORTCUTS.openSearch;
+  const searchPaletteTooltip = `Search${searchShortcutBinding ? ` · ${formatShortcut(searchShortcutBinding, shortcutPlatform)}` : ''}`;
+  const libraryShortcutBinding = Object.hasOwn(settings.shortcuts || {}, 'toggleLibrary')
+    ? settings.shortcuts.toggleLibrary
+    : DEFAULT_SHORTCUTS.toggleLibrary;
+  const libraryTooltip = `Library${libraryShortcutBinding ? ` · ${formatShortcut(libraryShortcutBinding, shortcutPlatform)}` : ''}`;
   const reduceMotion = settings.debugMode === true && typeof settings.rendererDebug?.reduceMotion === 'boolean'
     ? settings.rendererDebug.reduceMotion
     : settings.reduceMotion === true;
@@ -1359,6 +1414,7 @@ export function App() {
     document.documentElement.style.setProperty('--arc-font-scale', String(Number(fontScale) / 100));
   }, [fontScale]);
   const [isLocked, setIsLocked] = useState(() => {
+    if (safeMode) return false;
     try { return readAppStorage('arc_ui_locked') === 'true'; }
     catch { return false; }
   });
@@ -1367,6 +1423,8 @@ export function App() {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState('canvas');
+  const [settingsInitialSettingId, setSettingsInitialSettingId] = useState('');
+  const [themeReviewCandidate, setThemeReviewCandidate] = useState(null);
   const [settingsAboutOnly, setSettingsAboutOnly] = useState(false);
   const [consoleOpenRequest, setConsoleOpenRequest] = useState(0);
   const [testsOpenRequest, setTestsOpenRequest] = useState(0);
@@ -1454,6 +1512,7 @@ export function App() {
   const [openedProjectFiles, setOpenedProjectFiles] = useState([]);
   const [desktopFileImportBusy, setDesktopFileImportBusy] = useState(false);
   const desktopGraphImportHandlerRef = useRef(null);
+  const desktopAssetImportHandlersRef = useRef({});
   const [projectImportTrusted, setProjectImportTrusted] = useState(false);
   const [projectImportEncrypted, setProjectImportEncrypted] = useState(false);
   const [projectImportHasText, setProjectImportHasText] = useState(false);
@@ -1471,7 +1530,7 @@ export function App() {
   const [promptDialog, setPromptDialog] = useState(null);
 
   const requestConfirmation = useCallback(async ({ title = 'Confirm action', subtitle, message, confirmText = 'Confirm', cancelText = 'Cancel', variant = 'danger', icon = AlertCircle }) => {
-    if (desktopMode) {
+    if (desktopMode && settings.nativeDialogs !== false) {
       try {
         const body = [subtitle, message].filter(Boolean).join('\n\n');
         return await showNativeAsk(body || title, {
@@ -1499,10 +1558,10 @@ export function App() {
         }
       });
     });
-  }, [desktopMode]);
+  }, [desktopMode, settings.nativeDialogs]);
 
   const requestPrompt = useCallback(async ({ title = 'Enter value', subtitle, message, label, defaultValue = '', placeholder = '', confirmText = 'Save', cancelText = 'Cancel', icon = FileCode2, kind = 'text', expectedValue, maxLength, variant, required = false }) => {
-    if (desktopMode) {
+    if (desktopMode && settings.nativePromptWindows !== false) {
       try {
         const result = await showDesktopPrompt({ kind, title, subtitle, message, label, defaultValue, placeholder, confirmText, cancelText, expectedValue, maxLength, variant, required });
         return typeof result === 'string' ? result : null;
@@ -1530,7 +1589,7 @@ export function App() {
         }
       });
     });
-  }, [desktopMode]);
+  }, [desktopMode, settings.nativePromptWindows]);
   const [fileDropCanvasBounds, setFileDropCanvasBounds] = useState(null);
   const [projectTemplateDialog, setProjectTemplateDialog] = useState(false);
   const [newProjectTemplate, setNewProjectTemplate] = useState('ticket');
@@ -1544,6 +1603,7 @@ export function App() {
   const [isVariablesOpen, setIsVariablesOpen] = useState(false);
   const [variableScope, setVariableScope] = useState('project');
   const [requestedVariableView, setRequestedVariableView] = useState('variables');
+  const [requestedVariableFocus, setRequestedVariableFocus] = useState(null);
   const [paletteNodePosition, setPaletteNodePosition] = useState(null);
   const viewportCenterRef = useRef({ x: 0, y: 0 });
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
@@ -1778,12 +1838,66 @@ export function App() {
     return () => window.removeEventListener('arc:desktop-file-opened', onFileOpened);
   }, [desktopMode]);
   useEffect(() => {
-    if (!desktopMode || projectImportFile || desktopFileImportBusy || !openedProjectFiles.length) return;
+    if (!desktopMode || projectImportFile || desktopFileImportBusy || themeReviewCandidate || !openedProjectFiles.length) return;
     const [path, ...remaining] = openedProjectFiles;
-    setOpenedProjectFiles(remaining);
     const normalizedPath = String(path).replace(/\\/g, '/');
     const name = normalizedPath.split('/').pop() || 'project.arcproject';
     const lowerName = name.toLowerCase();
+    if (lowerName.endsWith('.asset.arc') && !activeProjectId) return;
+    setOpenedProjectFiles(remaining);
+    if (lowerName.endsWith('.asset.arc')) {
+      const invoke = window.__TAURI_INTERNALS__?.invoke;
+      if (typeof invoke !== 'function') {
+        arcEvents.emit('toast:notify', { title: 'Open failed', message: 'ARC Studio could not read this asset file.', type: 'error' });
+        return;
+      }
+      setDesktopFileImportBusy(true);
+      invoke('read_arc_asset_file', { path })
+        .then((contents) => {
+          const bytes = new Uint8Array(contents);
+          if (bytes.byteLength > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error('This asset exceeds the 140 MiB import limit.');
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          const payload = JSON.parse(text);
+          const file = { name, size: bytes.byteLength, text: async () => text };
+          if (payload?.format === 'arc-popup-modal') {
+            desktopAssetImportHandlersRef.current.createModalAsset?.({ kind: 'popup-modal', mode: 'new' }, file);
+          } else if (payload?.format === 'arc-message-asset') {
+            if (payload.componentsV2Enabled === true) {
+              desktopAssetImportHandlersRef.current.createComponentsV2Asset?.({ kind: 'components', mode: 'new', tab: 'components' }, file);
+            } else {
+              desktopAssetImportHandlersRef.current.createEmbedAsset?.({ kind: 'embed', mode: 'new', tab: 'embed' }, file);
+            }
+          } else {
+            throw new Error('This is not a supported ARC asset file.');
+          }
+        })
+        .catch((error) => arcEvents.emit('toast:notify', { title: 'Open failed', message: error.message || 'Could not read this asset file.', type: 'error' }))
+        .finally(() => setDesktopFileImportBusy(false));
+      return;
+    }
+    if (lowerName.endsWith('.theme.arc')) {
+      if (safeMode) {
+        arcEvents.emit('toast:notify', { title: 'Safe mode is on', message: 'Turn off safe mode before importing a theme.', type: 'warning' });
+        return;
+      }
+      const invoke = window.__TAURI_INTERNALS__?.invoke;
+      if (typeof invoke !== 'function') {
+        arcEvents.emit('toast:notify', { title: 'Open failed', message: 'ARC Studio could not read this theme file.', type: 'error' });
+        return;
+      }
+      setDesktopFileImportBusy(true);
+      invoke('read_arc_theme_file', { path })
+        .then(async (contents) => {
+          const bytes = new Uint8Array(contents);
+          if (bytes.byteLength > MAX_THEME_FILE_BYTES) throw new Error('Theme file exceeds the 3 MiB limit.');
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          return readThemeFileForReview({ name, size: bytes.byteLength, text: async () => text });
+        })
+        .then(setThemeReviewCandidate)
+        .catch((error) => arcEvents.emit('toast:notify', { title: 'Open failed', message: error.message || 'Could not read this theme file.', type: 'error' }))
+        .finally(() => setDesktopFileImportBusy(false));
+      return;
+    }
     if (lowerName.endsWith('.arcgraph')) {
       const invoke = window.__TAURI_INTERNALS__?.invoke;
       if (typeof invoke !== 'function') {
@@ -1809,7 +1923,7 @@ export function App() {
     setProjectImportError('');
     setProjectImportCompatibility(null);
     setProjectImportOldVersionApproved(false);
-  }, [desktopFileImportBusy, desktopMode, openedProjectFiles, projectImportFile]);
+  }, [activeProjectId, desktopFileImportBusy, desktopMode, openedProjectFiles, projectImportFile, safeMode, themeReviewCandidate]);
   useEffect(() => {
     const getCanvasDropBounds = (event) => {
       const eventTarget = event.target instanceof Element ? event.target : null;
@@ -1862,9 +1976,12 @@ export function App() {
       if (window.__arcNodeDragPayload || window.__arcGraphDragPayload || window.__arcEmbedDragPayload || window.__arcComponentsV2DragPayload) {
         return false;
       }
-      const types = event.dataTransfer?.types;
-      if (!types) return false;
-      return Array.from(types).some((t) => t === 'Files' || t === 'application/x-moz-file');
+      const transfer = event.dataTransfer;
+      return Boolean(
+        Array.from(transfer?.types || []).some((type) => type === 'Files' || type === 'application/x-moz-file')
+        || Array.from(transfer?.items || []).some((item) => item.kind === 'file')
+        || transfer?.files?.length
+      );
     };
 
     const handleDragEnter = (event) => {
@@ -1872,12 +1989,12 @@ export function App() {
         setFileDropCanvasBounds(null);
         return;
       }
+      event.preventDefault();
       const bounds = getCanvasDropBounds(event);
       if (!bounds) {
         setFileDropCanvasBounds(null);
         return;
       }
-      event.preventDefault();
       setFileDropCanvasBounds(bounds);
     };
 
@@ -1886,13 +2003,13 @@ export function App() {
         setFileDropCanvasBounds(null);
         return;
       }
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
       const bounds = getCanvasDropBounds(event);
       if (!bounds) {
         setFileDropCanvasBounds(null);
         return;
       }
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
       setFileDropCanvasBounds(bounds);
     };
 
@@ -1906,6 +2023,25 @@ export function App() {
         setFileDropCanvasBounds(null);
         return;
       }
+      event.preventDefault();
+      const files = Array.from(event.dataTransfer?.files || []);
+      const themeFiles = files.filter((file) => String(file.name || '').toLowerCase().endsWith('.theme.arc'));
+      if (themeFiles.length) {
+        event.preventDefault();
+        event.stopPropagation();
+        setFileDropCanvasBounds(null);
+        if (safeMode) {
+          arcEvents.emit('toast:notify', { title: 'Safe mode is on', message: 'Turn off safe mode before importing a theme.', type: 'warning' });
+          return;
+        }
+        if (files.length !== 1) {
+          arcEvents.emit('toast:notify', { title: 'Choose one theme', message: 'Review one .theme.arc file at a time.', type: 'warning' });
+          return;
+        }
+        try { setThemeReviewCandidate(await readThemeFileForReview(themeFiles[0])); }
+        catch (error) { arcEvents.emit('toast:notify', { title: 'Theme file rejected', message: error.message || 'This theme file is invalid.', type: 'error' }); }
+        return;
+      }
       if (!getCanvasDropBounds(event)) {
         setFileDropCanvasBounds(null);
         return;
@@ -1914,7 +2050,6 @@ export function App() {
       event.stopPropagation();
       setFileDropCanvasBounds(null);
 
-      const files = Array.from(event.dataTransfer?.files || []);
       if (!files.length) return;
 
       for (const file of files) {
@@ -1982,7 +2117,7 @@ export function App() {
       window.removeEventListener('dragleave', handleDragLeave);
       window.removeEventListener('drop', handleDrop);
     };
-  }, []);
+  }, [safeMode]);
   useEffect(() => {
     const previousFile = projectImportFileRef.current;
     if (previousFile && previousFile !== projectImportFile && projectImportSessionRef.current) {
@@ -3120,10 +3255,9 @@ export function App() {
     const target = studioWorkspaceTabs.find((tab) => tab.id === id);
     if (!target) return;
     if (activeStudioTabId !== target.id) {
-      studioDraftsRef.current.delete(target.id);
-      studioViewStatesRef.current.delete(target.id);
-      const remaining = studioWorkspaceTabs.filter((tab) => tab.id !== target.id);
-      setStudioWorkspaceTabs(remaining);
+      selectStudioWorkspaceTab(target.id);
+      const studioKind = target.kind === 'popup-modal' ? 'popup-modal' : target.kind === 'text' ? 'text' : 'embed';
+      requestAnimationFrame(() => requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('arc:studio-request-close', { detail: { kind: studioKind } }))));
       return;
     }
     const studioKind = target.kind === 'popup-modal' ? 'popup-modal' : target.kind === 'text' ? 'text' : 'embed';
@@ -3222,15 +3356,29 @@ export function App() {
     unsaved: Boolean(tab.isDirty) || !savedGraphs.some((saved) => saved.id === tab.id),
     hasErrors: validateGraph(tab, graphLookup, botProfile?.intentSummary, projectVariables).errors.length > 0
   }])), [tabs, savedGraphs, graphLookup, botProfile?.intentSummary, projectVariables]);
+  const hasUnsavedStudioDraft = (draft) => {
+    const embed = draft?.embedStudio;
+    const modal = draft?.modalStudio;
+    const text = draft?.discordTextStudio;
+    return Boolean(
+      embed?.isDirty
+      || modal?.isDirty
+      || (text && !text.readOnly && String(text.localDraft ?? text.value ?? '') !== String(text.value ?? ''))
+    );
+  };
+  const hasUnsavedStudioChanges = [
+    { embedStudio, modalStudio, discordTextStudio },
+    ...studioWorkspaceTabs.map((tab) => studioDraftsRef.current.get(tab.id))
+  ].some(hasUnsavedStudioDraft);
   useEffect(() => {
-    if (desktopMode || ![...graphTabStatuses.values()].some((status) => status.unsaved)) return undefined;
+    if (desktopMode || (![...graphTabStatuses.values()].some((status) => status.unsaved) && !hasUnsavedStudioChanges)) return undefined;
     const warnBeforeLeaving = (event) => {
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', warnBeforeLeaving);
     return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
-  }, [desktopMode, graphTabStatuses]);
+  }, [desktopMode, graphTabStatuses, hasUnsavedStudioChanges]);
   const historyAvailability = useMemo(() => {
     if (embedStudioOpenForActiveGraph) {
       const studioHistory = embedStudioHistoryRef.current.get(embedStudio?.collabId);
@@ -3270,9 +3418,10 @@ export function App() {
       settings.discordRpcRedactBot ? '' : (botProfile?.application?.name || botProfile?.username || '')
     ].filter(Boolean);
     const stateText = anonymous ? 'Private workspace' : stateParts.join(' · ') || 'Workspace';
+    const iconKey = getAppIconAssetKey(colorTheme, settings.appIconTheme, desktopReleaseChannel);
     const revision = ++discordRpcRevisionRef.current;
     discordRpcRequestRef.current = enabled
-      ? { revision, details, stateText, buttonLabel: DISCORD_RPC_BUTTON_LABELS[discordRpcButtonTitleIndex] }
+      ? { revision, details, stateText, iconKey, buttonLabel: DISCORD_RPC_BUTTON_LABELS[discordRpcButtonTitleIndex] }
       : { revision, clear: true };
     const publishLatest = async () => {
       if (discordRpcInFlightRef.current) return;
@@ -3285,7 +3434,7 @@ export function App() {
           try {
             if (request.clear) await invoke('clear_discord_presence');
             else {
-              await invoke('update_discord_presence', { details: request.details, stateText: request.stateText, activityType: 0, buttonLabel: request.buttonLabel });
+              await invoke('update_discord_presence', { details: request.details, stateText: request.stateText, activityType: 0, buttonLabel: request.buttonLabel, iconKey: request.iconKey });
             }
           } catch { /* app retries */ }
           if (discordRpcRequestRef.current?.revision === request.revision) break;
@@ -3299,7 +3448,7 @@ export function App() {
     if (!enabled) return undefined;
     const retry = window.setInterval(publishLatest, 20000);
     return () => window.clearInterval(retry);
-  }, [desktopMode, settings.discordRpcEnabled, discordRpcButtonTitleIndex, settings.discordRpcRedactWorkspace, settings.discordRpcRedactProject, settings.discordRpcRedactGraph, settings.discordRpcRedactBot, workspaceLabel, activeProjectName, activeGraph?.id, activeGraph?.name, botProfile?.application?.name, botProfile?.username]);
+  }, [desktopMode, settings.discordRpcEnabled, discordRpcButtonTitleIndex, settings.appIconTheme, colorTheme, desktopReleaseChannel, settings.discordRpcRedactWorkspace, settings.discordRpcRedactProject, settings.discordRpcRedactGraph, settings.discordRpcRedactBot, workspaceLabel, activeProjectName, activeGraph?.id, activeGraph?.name, botProfile?.application?.name, botProfile?.username]);
 
   const triggerLoadingBar = useCallback(() => {
     const bar = document.getElementById('top-loading-bar');
@@ -3325,15 +3474,15 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.releaseChannel = currentUpdateChannel;
-    applyThemePreset(document.documentElement, colorTheme, theme, currentUpdateChannel);
+    applyThemePreset(document.documentElement, colorTheme, theme, currentUpdateChannel, settings.appIconTheme, safeMode ? null : customTheme, settings.highContrast === true && !customTheme);
     const themeColor = document.querySelector('meta[name="theme-color"]');
     if (themeColor) themeColor.content = getComputedStyle(document.documentElement).getPropertyValue('--chrome').trim() || (theme === 'dark' ? '#191c21' : '#f5f6f7');
-    if (hasThemeChoice) safeStorageSet('arc_theme', theme);
-    if (hasColorThemeChoice) safeStorageSet('arc_color_theme', colorTheme);
-    if (!desktopMode) {
+    if (!safeMode && hasThemeChoice) safeStorageSet('arc_theme', theme);
+    if (!safeMode && hasColorThemeChoice) safeStorageSet('arc_color_theme', colorTheme);
+    if (!safeMode && !desktopMode) {
       document.cookie = `arc_theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax`;
     }
-  }, [theme, colorTheme, hasThemeChoice, hasColorThemeChoice, currentUpdateChannel, desktopMode]);
+  }, [theme, colorTheme, hasThemeChoice, hasColorThemeChoice, currentUpdateChannel, desktopMode, settings.appIconTheme, customTheme, settings.highContrast, safeMode]);
 
   useEffect(() => {
     const isCanvasGesture = (target) => target instanceof Element && Boolean(target.closest('.node-canvas'));
@@ -3413,31 +3562,38 @@ export function App() {
   }, [releaseNotesNotice]);
 
   useEffect(() => {
-    if (!desktopMode || !macOSDesktop) return;
+    if (!desktopMode) return;
     const invoke = window.__TAURI_INTERNALS__?.invoke;
     if (typeof invoke !== 'function') return;
+    const revision = ++appIconRevisionRef.current;
     let cancelled = false;
     const updateDockIcon = async () => {
       try {
         const image = new Image();
-        image.src = '/arc.png';
+        image.src = getThemeIconPath(colorTheme, settings.appIconTheme, desktopReleaseChannel, 512, safeMode ? null : customTheme);
         await image.decode();
         const canvas = document.createElement('canvas');
         canvas.width = 512;
         canvas.height = 512;
         const context = canvas.getContext('2d');
         if (!context) return;
-        context.filter = desktopReleaseChannel === 'nightly' ? 'hue-rotate(42deg) saturate(1.08)' : 'none';
+        context.filter = 'none';
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
         const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-        if (!blob || cancelled) return;
+        if (!blob || cancelled || revision !== appIconRevisionRef.current) return;
         const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
-        await invoke('set_release_channel_icon', { iconPng: bytes });
+        appIconUpdateQueueRef.current = appIconUpdateQueueRef.current
+          .catch(() => {})
+          .then(() => {
+            if (cancelled || revision !== appIconRevisionRef.current) return;
+            return invoke('set_application_icon', { iconPng: bytes });
+          });
+        await appIconUpdateQueueRef.current;
       } catch {}
     };
     updateDockIcon();
     return () => { cancelled = true; };
-  }, [desktopMode, macOSDesktop, desktopReleaseChannel]);
+  }, [desktopMode, colorTheme, settings.appIconTheme, desktopReleaseChannel, customTheme, safeMode]);
 
   useEffect(() => {
     document.body.dataset.compactContext = settings.compactContextMenus ? 'true' : 'false';
@@ -3457,13 +3613,15 @@ export function App() {
   }, [hasThemeChoice]);
 
   const toggleTheme = useCallback(() => {
+    if (safeMode) return;
     const nextTheme = theme === 'dark' ? 'light' : 'dark';
     setHasThemeChoice(true);
     setTheme(nextTheme);
-    if (desktopMode) updateNativeTheme(nextTheme).catch(() => {});
-  }, [desktopMode, theme]);
+    if (desktopMode) void emit('arc:desktop-theme-preferences', { appearance: nextTheme, appearanceChoice: nextTheme }).catch(() => {});
+  }, [desktopMode, safeMode, theme]);
 
   const handleThemeChange = useCallback(async (choice) => {
+    if (safeMode) return null;
     if (choice === 'system') {
       safeStorageRemove('arc_theme');
       let nativeSystemTheme = null;
@@ -3476,6 +3634,7 @@ export function App() {
         ? nativeSystemTheme
         : preference?.matches ? 'light' : 'dark';
       setTheme(nextTheme);
+      if (desktopMode) void emit('arc:desktop-theme-preferences', { appearance: nextTheme, appearanceChoice: 'system' }).catch(() => {});
       return nextTheme;
     }
     if (choice === 'dark' || choice === 'light') {
@@ -3483,20 +3642,40 @@ export function App() {
       setTheme(choice);
       if (desktopMode) {
         try { await updateNativeTheme(choice); } catch {}
+        void emit('arc:desktop-theme-preferences', { appearance: choice, appearanceChoice: choice }).catch(() => {});
       }
       return choice;
     }
     return null;
-  }, [desktopMode]);
+  }, [desktopMode, safeMode]);
 
   const handleColorThemeChange = useCallback((choice) => {
+    if (safeMode || customTheme) return colorTheme;
     const nextTheme = normalizeThemePreset(choice);
     hasColorThemeChoiceRef.current = true;
     setHasColorThemeChoice(true);
     setColorTheme(nextTheme);
     safeStorageSet('arc_color_theme_choice', 'true');
     safeStorageSet('arc_color_theme', nextTheme);
+    if (desktopMode) void emit('arc:desktop-theme-preferences', { colorTheme: nextTheme }).catch(() => {});
     return nextTheme;
+  }, [colorTheme, customTheme, desktopMode, safeMode]);
+
+  const handleCustomThemeChange = useCallback((nextTheme) => {
+    if (safeMode) return null;
+    if (nextTheme == null) {
+      setCustomTheme(null);
+      safeStorageRemove('arc_custom_theme');
+      return null;
+    }
+    const validated = validateThemeDocument(nextTheme);
+    setCustomTheme(validated);
+    return validated;
+  }, [safeMode]);
+
+  const handleSafeModeChange = useCallback((enabled) => {
+    setSafeMode(enabled);
+    window.location.reload();
   }, []);
 
   useEffect(() => {
@@ -4044,7 +4223,7 @@ export function App() {
   };
 
   useEffect(() => {
-    if (!authToken) { setAppEmojis([]); setAppEmojisLoading(false); setAppEmojisCachedAt(0); return undefined; }
+    if (!isReady || !authToken) { setAppEmojis([]); setAppEmojisLoading(false); setAppEmojisCachedAt(0); return undefined; }
     let cachedEmojis = [];
     let cachedAt = 0;
     try {
@@ -4055,7 +4234,7 @@ export function App() {
     } catch { removeAppStorage(emojiCacheStorageKey); }
     setAppEmojis(cachedEmojis);
     setAppEmojisCachedAt(cachedAt);
-    if (!networkOnline || (Number(botMetrics?.rateLimitedUntil) || 0) > Date.now()) { setAppEmojisLoading(false); return undefined; }
+    if (!projectHasBotToken || !networkOnline || (Number(botMetrics?.rateLimitedUntil) || 0) > Date.now()) { setAppEmojisLoading(false); return undefined; }
     let current = true;
     setAppEmojisLoading(true);
     fetch(apiUrl('/api/bot/emojis'), { headers: { 'x-arc-token': authToken } })
@@ -4074,7 +4253,7 @@ export function App() {
       .catch(() => { if (current) setAppEmojis(cachedEmojis); })
       .finally(() => { if (current) setAppEmojisLoading(false); });
     return () => { current = false; };
-  }, [authToken, activeProjectId, workspaceMode, workspaceRevision, networkOnline, emojiCacheStorageKey, botMetrics?.rateLimitedUntil]);
+  }, [authToken, activeProjectId, workspaceMode, workspaceRevision, networkOnline, emojiCacheStorageKey, botMetrics?.rateLimitedUntil, projectHasBotToken, isReady]);
 
   useEffect(() => {
     setHasEstablishedCollaboration(false);
@@ -6397,7 +6576,7 @@ export function App() {
     if (!graph) return;
     const isSaved = savedGraphs.some((saved) => saved.id === graph.id);
     if (!isSaved) {
-      if (desktopMode) {
+      if (desktopMode && settings.nativePromptWindows !== false) {
         try {
           await showDesktopPrompt({ kind: 'graph-name', title: 'Save graph', subtitle: 'Choose a name for this graph.', confirmText: 'Save and close', graphId: graph.id, mode: 'save-close', defaultValue: graph.name || '' });
         } catch (error) {
@@ -6412,7 +6591,7 @@ export function App() {
       return;
     }
     if (await persistGraph(graph)) closeTabImmediately(graph.id);
-  }, [closeTabImmediately, desktopMode, persistGraph, savedGraphs]);
+  }, [closeTabImmediately, desktopMode, persistGraph, savedGraphs, settings.nativePromptWindows]);
 
   const handleCloseTab = useCallback((id) => {
     const closingGraph = tabs.find((tab) => tab.id === id);
@@ -6424,7 +6603,7 @@ export function App() {
       closeTabImmediately(id);
       return;
     }
-    if (desktopMode) {
+    if (desktopMode && settings.nativeDialogs !== false) {
       const name = closingGraph.name || 'Untitled graph';
       void showNativeMessage(`“${name}” has unsaved changes.\n\nSave this graph to your Library before closing?`, {
         title: 'Save changes?',
@@ -6442,7 +6621,7 @@ export function App() {
       return;
     }
     setCloseGraphDialog({ id, name: closingGraph.name || 'Untitled graph' });
-  }, [closeTabImmediately, desktopMode, savedGraphs, saveAndCloseGraph, tabs]);
+  }, [closeTabImmediately, desktopMode, savedGraphs, saveAndCloseGraph, settings.nativeDialogs, tabs]);
 
   const handleSaveAndCloseGraph = useCallback(async () => {
     if (!closeGraphDialog) return;
@@ -7162,7 +7341,7 @@ export function App() {
     safeStorageSet('arc_node_prefabs', JSON.stringify(next));
   }, [nodePrefabs]);
 
-  const openDiscordTextStudio = useCallback((node, fieldKey, label, value, maxLength, applyValue, parentStudioId = '', parentBlockContext = null, routeOverride = null) => {
+  const openDiscordTextStudio = useCallback((node, fieldKey, label, value, maxLength, applyValue, parentStudioId = '', parentBlockContext = null, routeOverride = null, standaloneTab = false, language = '', plainText = false) => {
     if ((!activeGraph && !applyValue) || !activeProjectId || (!applyValue && (!node?.id || !fieldKey))) return;
     if (node?.id) studioFocusReturnRef.current = { graphId: activeGraph.id, nodeId: node.id };
     const graphId = activeGraph?.id || null;
@@ -7184,7 +7363,7 @@ export function App() {
     } : node?.id ? {
       kind: 'text-node', nodeId: node.id, fieldKey, label: String(label || ''), maxLength: Number(maxLength) || 0
     } : null);
-    const projectScopedStudio = (route?.standaloneTab && !(route.kind === 'text-variable' && route.scope === 'graph'))
+    const projectScopedStudio = ((standaloneTab || route?.standaloneTab) && !(route?.kind === 'text-variable' && route?.scope === 'graph'))
       || Boolean(parentStudioId && embedStudio?.standaloneTab);
     const studioTemplateVariables = projectScopedStudio ? projectVariables : availableVariables;
     textCollaborationRef.current.set(collabId, { baseText: initialText, localText: initialText, caret: 0 });
@@ -7193,7 +7372,9 @@ export function App() {
       graphId,
       collabId,
       route,
-      standaloneTab: Boolean(route?.standaloneTab),
+      standaloneTab: Boolean(standaloneTab || route?.standaloneTab),
+      language,
+      plainText,
       readOnly: Boolean(routeOverride?.readOnly || route?.readOnly),
       nodeId: node?.id || null,
       fieldKey,
@@ -7340,7 +7521,7 @@ export function App() {
   const updateModalStudioDraft = useCallback((modal) => {
     setModalStudio((current) => {
       if (!current) return current;
-      const next = { ...current, modal };
+      const next = { ...current, modal, isDirty: true };
       const draft = { name: next.name || '', modal: next.modal || {} };
       if (current.collabId) {
         sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft });
@@ -7571,6 +7752,21 @@ export function App() {
     });
   }, [sendCollaborationAction, setEmbedStudio]);
 
+  const handleEmbedStudioIssuesChange = useCallback((hasIssues) => {
+    const collabId = embedStudioRef.current?.collabId;
+    if (!collabId) return;
+    setStudioWorkspaceTab((tab) => tab?.id === collabId && tab.hasIssues !== hasIssues ? { ...tab, hasIssues } : tab);
+    setStudioWorkspaceTabs((tabs) => {
+      let changed = false;
+      const next = tabs.map((tab) => {
+        if (tab.id !== collabId || tab.hasIssues === hasIssues) return tab;
+        changed = true;
+        return { ...tab, hasIssues };
+      });
+      return changed ? next : tabs;
+    });
+  }, []);
+
   const openEmbedAsset = useCallback((asset, routeOverride = null) => {
     const isComponentsV2Asset = asset.kind === 'components-v2';
     const route = { ...(routeOverride || { kind: isComponentsV2Asset ? 'components' : 'embed', mode: 'asset', assetId: asset.id, tab: isComponentsV2Asset ? 'components' : 'embed' }), standaloneTab: true };
@@ -7579,19 +7775,21 @@ export function App() {
     openStudioInWorkspaceTab('embed', { id: studio.collabId, kind: 'embed', label: studio.name, route: studio.route }, () => setEmbedStudio(studio));
   }, [activeProjectId, activeTabId, openStudioInWorkspaceTab]);
 
-  const createEmbedAsset = useCallback((routeOverride = null) => {
+  const createEmbedAsset = useCallback((routeOverride = null, pendingImportFile = null) => {
     const route = { ...(routeOverride || { kind: 'embed', mode: 'new', tab: 'embed' }), standaloneTab: true };
-    const studio = { graphId: activeTabId, projectId: activeProjectId, collabId: `embed:${activeProjectId}:${activeTabId}:new`, mode: 'new', route, standaloneTab: true, id: null, nodeId: null, name: 'Untitled embed', blocks: [], components: [], attachments: [], isDirty: false };
+    const suffix = pendingImportFile ? `:import:${globalThis.crypto?.randomUUID?.() || Date.now()}` : '';
+    const studio = { graphId: activeTabId, projectId: activeProjectId, collabId: `embed:${activeProjectId}:${activeTabId}:new${suffix}`, mode: 'new', route, standaloneTab: true, id: null, nodeId: null, name: 'Untitled embed', blocks: [], components: [], attachments: [], pendingImportFile, isDirty: false };
     collaborativeEmbedBaseRef.current.set(studio.collabId, collaborativeEmbedDraft(studio));
     openStudioInWorkspaceTab('embed', { id: studio.collabId, kind: 'embed', label: studio.name, route: studio.route }, () => setEmbedStudio(studio));
   }, [activeProjectId, activeTabId, openStudioInWorkspaceTab]);
 
-  const createComponentsV2Asset = useCallback((routeOverride = null) => {
+  const createComponentsV2Asset = useCallback((routeOverride = null, pendingImportFile = null) => {
     const route = { ...(routeOverride || { kind: 'components', mode: 'new', tab: 'components' }), standaloneTab: true };
+    const suffix = pendingImportFile ? `:import:${globalThis.crypto?.randomUUID?.() || Date.now()}` : '';
     const studio = {
       graphId: activeTabId,
       projectId: activeProjectId,
-      collabId: `embed:${activeProjectId}:${activeTabId}:new:components-v2`,
+      collabId: `embed:${activeProjectId}:${activeTabId}:new:components-v2${suffix}`,
       mode: 'new',
       route,
       standaloneTab: true,
@@ -7604,6 +7802,7 @@ export function App() {
       componentsV2Layout: [],
       componentsV2Enabled: true,
       attachments: [],
+      pendingImportFile,
       isDirty: false
     };
     collaborativeEmbedBaseRef.current.set(studio.collabId, collaborativeEmbedDraft(studio));
@@ -7664,23 +7863,26 @@ export function App() {
     openStudioInWorkspaceTab('popup-modal', { id: studio.collabId, kind: 'popup-modal', label: studio.name, route: studio.route }, () => setModalStudio(studio));
   }, [activeProjectId, activeTabId, openStudioInWorkspaceTab]);
 
-  const createModalAsset = useCallback((routeOverride = null) => {
+  const createModalAsset = useCallback((routeOverride = null, pendingImportFile = null) => {
     const route = { ...(routeOverride || { kind: 'popup-modal', mode: 'new' }), standaloneTab: true };
+    const suffix = pendingImportFile ? `:import:${globalThis.crypto?.randomUUID?.() || Date.now()}` : '';
     const studio = {
       graphId: activeTabId,
       projectId: activeProjectId,
-      collabId: `modal:${activeProjectId}:${activeTabId}:new`,
+      collabId: `modal:${activeProjectId}:${activeTabId}:new${suffix}`,
       mode: 'new',
       route,
       standaloneTab: true,
       id: null,
       nodeId: null,
       name: 'Untitled modal',
+      pendingImportFile,
       modal: createDefaultModal()
     };
     modalStudioBaseRef.current.set(studio.collabId, { name: studio.name, modal: structuredClone(studio.modal) });
     openStudioInWorkspaceTab('popup-modal', { id: studio.collabId, kind: 'popup-modal', label: studio.name, route: studio.route }, () => setModalStudio(studio));
   }, [activeProjectId, activeTabId, openStudioInWorkspaceTab]);
+  desktopAssetImportHandlersRef.current = { createEmbedAsset, createComponentsV2Asset, createModalAsset };
 
   const persistModalAsset = useCallback(async (nameOrStudio, modalData = null) => {
     if (!authToken) throw new Error('Sign in before saving a modal to this workspace.');
@@ -7699,11 +7901,12 @@ export function App() {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Could not save this modal.');
     setEmbedAssets(data.embeds || [data.embed, ...embedAssets.filter((item) => item.id !== data.embed?.id)]);
-    if (modalStudio?.mode === 'new') {
+    if (modalStudio?.standaloneTab) {
       const savedAsset = data.embed || { ...asset, id };
-      const route = savedStandaloneStudioRoute(modalStudio, savedAsset, 'popup-modal');
-      setModalStudio((current) => current?.collabId === modalStudio.collabId ? { ...current, id: savedAsset.id, mode: 'asset', name, route } : current);
-      updateStudioWorkspaceRoute(modalStudio.collabId, route, name);
+      const route = modalStudio.mode === 'new' ? savedStandaloneStudioRoute(modalStudio, savedAsset, 'popup-modal') : modalStudio.route;
+      modalStudioBaseRef.current.set(modalStudio.collabId, { name, modal: structuredClone(modalPayload) });
+      setModalStudio((current) => current?.collabId === modalStudio.collabId ? { ...current, id: savedAsset.id, mode: 'asset', name, isDirty: false, route } : current);
+      if (modalStudio.mode === 'new') updateStudioWorkspaceRoute(modalStudio.collabId, route, name);
     }
     arcEvents.emit('toast:notify', { title: 'Modal saved', message: `${name} saved to library.`, type: 'success' });
     return data.embed;
@@ -9512,11 +9715,12 @@ export function App() {
       if (window.__ARC_STUDIO_PROMPT_BLOCKED__) return;
       if (typeof event.key !== 'string') return;
       const target = event.target;
+      if (target instanceof HTMLElement && target.closest('.settings-shortcut-record.is-recording')) return;
       const command = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
-      const configuredShortcuts = desktopMode ? settings.shortcuts || {} : {};
+      const configuredShortcuts = settings.shortcuts || {};
       const shortcuts = { ...DEFAULT_SHORTCUTS, redo: getDefaultShortcut('redo', shortcutPlatform), ...configuredShortcuts };
-      if (!configuredShortcuts.redo || configuredShortcuts.redo === DEFAULT_SHORTCUTS.redo) shortcuts.redo = getDefaultShortcut('redo', shortcutPlatform);
+      if (!Object.prototype.hasOwnProperty.call(configuredShortcuts, 'redo') || configuredShortcuts.redo === DEFAULT_SHORTCUTS.redo) shortcuts.redo = getDefaultShortcut('redo', shortcutPlatform);
       if (shortcutMatches(event, shortcuts.closeTab)) {
         event.preventDefault();
         event.stopPropagation();
@@ -9538,28 +9742,40 @@ export function App() {
         }
         return;
       }
-      if (command && !event.altKey && key === 's') {
+      const isSaveTargetInput = target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+      const isShortcutStudioEditor = discordTextStudioOpenForActiveGraph || embedStudioOpenForActiveGraph;
+      if (shortcutMatches(event, shortcuts.saveGraph)
+        && (!isSaveTargetInput || isShortcutStudioEditor)
+        && (!(target instanceof HTMLElement && target.closest('[role="dialog"]')) || isShortcutStudioEditor)) {
         event.preventDefault();
         event.stopPropagation();
-        if (shortcutMatches(event, shortcuts.saveGraph)) {
-          if (discordTextStudioOpenForActiveGraph) {
-            handleSaveTextStudio();
-          } else if (embedStudioOpenForActiveGraph) {
-            handleSaveEmbedShortcut();
-          } else if (localDesktopWorkspace) {
-            handleSaveGraph();
-          }
-        }
+        if (discordTextStudioOpenForActiveGraph) handleSaveTextStudio();
+        else if (embedStudioOpenForActiveGraph) handleSaveEmbedShortcut();
+        else handleSaveGraph();
         return;
       }
       if (target instanceof HTMLElement && target.closest('[role="dialog"]')) return;
       const isShortcutInput = target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+      const isBlockedSplashThemeShortcut = intelMacDevDesktop
+        && (desktopPasskeyBridgeState || !isReady || workspaceSwitchOpen || needsSetup || needsProjectOnboarding || !authToken || !currentUser);
       if (!isShortcutInput && shortcutMatches(event, shortcuts.cycleTheme)) {
         event.preventDefault();
         event.stopPropagation();
-        const currentIndex = THEME_PRESETS.findIndex((preset) => preset.id === colorTheme);
-        const nextPreset = THEME_PRESETS[(currentIndex + 1) % THEME_PRESETS.length];
-        handleColorThemeChange(nextPreset.id);
+        if (!isBlockedSplashThemeShortcut) {
+          const currentIndex = THEME_PRESETS.findIndex((preset) => preset.id === colorTheme);
+          const nextPreset = THEME_PRESETS[(currentIndex + 1) % THEME_PRESETS.length];
+          handleColorThemeChange(nextPreset.id);
+        }
+        return;
+      }
+      if (!isShortcutInput && shortcutMatches(event, shortcuts.cycleThemePrevious)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!isBlockedSplashThemeShortcut) {
+          const currentIndex = THEME_PRESETS.findIndex((preset) => preset.id === colorTheme);
+          const previousIndex = (currentIndex - 1 + THEME_PRESETS.length) % THEME_PRESETS.length;
+          handleColorThemeChange(THEME_PRESETS[previousIndex].id);
+        }
         return;
       }
       if (command && !event.altKey && key === 'f') {
@@ -9607,15 +9823,6 @@ export function App() {
         handleExportBot();
         return;
       }
-      if (!desktopMode && command && !event.altKey && key === 'r') {
-        event.preventDefault();
-        event.stopPropagation();
-        const hasUnsavedGraphs = tabs.some((graph) => graph.isDirty || !savedGraphs.some((saved) => saved.id === graph.id));
-        const hasUnsavedEmbed = Boolean(embedStudio && (embedStudio.mode === 'new' || embedStudio.isDirty));
-        if (hasUnsavedGraphs || hasUnsavedEmbed) setReloadConfirm(true);
-        else window.location.reload();
-        return;
-      }
       if (shortcutMatches(event, shortcuts.newGraph) || shortcutMatches(event, shortcuts.newBlankGraph)) {
         event.preventDefault();
         event.stopPropagation();
@@ -9640,9 +9847,20 @@ export function App() {
         event.preventDefault();
         event.stopPropagation();
         const hasUnsavedGraphs = tabs.some((graph) => graph.isDirty || !savedGraphs.some((saved) => saved.id === graph.id));
-        const hasUnsavedEmbed = Boolean(embedStudio && (embedStudio.mode === 'new' || embedStudio.isDirty));
-        if (hasUnsavedGraphs || hasUnsavedEmbed) setReloadConfirm(true);
-        else window.location.reload();
+        if (hasUnsavedGraphs || hasUnsavedStudioChanges) {
+          void requestConfirmation({
+            title: 'Reload ARC Studio?',
+            subtitle: 'Some changes have not been saved.',
+            message: 'Reloading now will discard your unsaved changes.',
+            confirmText: 'Reload',
+            cancelText: 'Keep editing',
+            variant: 'danger'
+          }).then((confirmed) => {
+            if (confirmed) window.location.reload();
+          });
+        } else {
+          window.location.reload();
+        }
         return;
       }
       if (shortcutMatches(event, shortcuts.toggleConsole)) {
@@ -9694,9 +9912,10 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [activeNodes, activeProjectId, activeStudioTabId, activeTabId, botStatus, closeGraphDialog, closeStudioWorkspaceTab, colorTheme, desktopMode, discordTextStudioOpenForActiveGraph, embedStudio, embedStudioOpenForActiveGraph, handleAddBlankGraph, handleAddTab, handleAutoLayout, handleCloseTab, handleColorThemeChange, handleExportBot, handleSaveEmbedShortcut, handleSaveGraph, handleSaveTextStudio, handleRedo, handleStartBot, handleStopBot, handleUndo, isBotSidebarOpen, isLibraryOpen, isPluginStoreOpen, isProjectsOpen, isVariablesOpen, isLocked, localDesktopWorkspace, nodeMoveLockState, openNodeRename, openPaletteAt, rememberUserGraph, remoteWorkspaceBlocked, savedGraphs, selectedCanvasNodeCount, selectedCanvasNodeId, settings.shortcuts, shortcutPlatform, tabs]);
+  }, [activeNodes, activeProjectId, activeStudioTabId, activeTabId, authToken, botStatus, closeGraphDialog, closeStudioWorkspaceTab, colorTheme, currentUser, desktopMode, desktopPasskeyBridgeState, discordTextStudioOpenForActiveGraph, embedStudio, embedStudioOpenForActiveGraph, handleAddBlankGraph, handleAddTab, handleAutoLayout, handleCloseTab, handleColorThemeChange, handleExportBot, handleSaveEmbedShortcut, handleSaveGraph, handleSaveTextStudio, handleRedo, handleStartBot, handleStopBot, handleUndo, hasUnsavedStudioChanges, intelMacDevDesktop, isBotSidebarOpen, isLibraryOpen, isPluginStoreOpen, isProjectsOpen, isReady, isVariablesOpen, isLocked, localDesktopWorkspace, needsProjectOnboarding, needsSetup, nodeMoveLockState, openNodeRename, openPaletteAt, rememberUserGraph, remoteWorkspaceBlocked, requestConfirmation, savedGraphs, selectedCanvasNodeCount, selectedCanvasNodeId, settings.shortcuts, shortcutPlatform, tabs, workspaceSwitchOpen]);
 
   const handleToggleLock = () => {
+    if (safeMode) return;
     setIsLocked((locked) => {
       const next = !locked;
       safeStorageSet('arc_ui_locked', String(next));
@@ -9705,12 +9924,16 @@ export function App() {
   };
 
   const handleUpdateSettings = (next) => {
+    if (safeMode) return;
     const { updateChannel: _legacyUpdateChannel, canvasRenderer: _removedRenderer, ...persistedSettings } = next;
     const rendererDebugSource = persistedSettings.rendererDebug && typeof persistedSettings.rendererDebug === 'object' && !Array.isArray(persistedSettings.rendererDebug) ? persistedSettings.rendererDebug : {};
     const { showSocketHitAreas: _legacySocketHitAreas, ...rendererDebug } = rendererDebugSource;
     const cleanSettings = { ...persistedSettings, rendererDebug };
     setSettings(cleanSettings);
     safeStorageSet('arc_editor_settings', JSON.stringify(cleanSettings));
+    if (desktopMode && typeof cleanSettings.appIconTheme === 'string') {
+      void emit('arc:desktop-theme-preferences', { appIconTheme: cleanSettings.appIconTheme }).catch(() => {});
+    }
   };
 
   const handleOpenStudioUpdate = useCallback((url) => {
@@ -9728,8 +9951,9 @@ export function App() {
     else window.open(url, '_blank', 'noopener,noreferrer');
   }, [appUpdate, desktopMode, downloadedUpdateReady?.version]);
 
-  const openEditorSettings = useCallback(async (initialTab = 'canvas', aboutOnly = false) => {
+  const openEditorSettings = useCallback(async (initialTab = 'canvas', aboutOnly = false, initialSettingId = '') => {
     setSettingsInitialTab(initialTab);
+    setSettingsInitialSettingId(initialSettingId);
     setSettingsAboutOnly(aboutOnly);
     if (!desktopMode) { setIsSettingsOpen(true); return; }
     setIsSettingsOpen(false);
@@ -9739,6 +9963,7 @@ export function App() {
         kind: 'editor-settings',
         title: aboutOnly ? 'About ARC Studio' : 'Editor Settings',
         initialTab,
+        initialSettingId,
         aboutOnly,
         blocking: true,
         alwaysOnTop: false,
@@ -9775,6 +10000,11 @@ export function App() {
       setIsSettingsOpen(true);
     }
   }, [activeProjectId, appUpdate, authToken, colorTheme, currentUpdateChannel, currentUser, desktopMode, desktopUpdateChecking, desktopUpdateCooldownUntil, downloadedUpdateReady, hasThemeChoice, networkOnline, projects, remoteWorkspaceUrl, serverUpdate, settings, shortcutPlatform, theme, updateInstalling, workspaceMode, workspaceSupportsPasskeys]);
+
+  const openEditorSettingsFromSearch = useCallback((initialTab, settingId) => {
+    setIsCommandPaletteOpen(false);
+    void openEditorSettings(initialTab, false, settingId);
+  }, [openEditorSettings]);
 
   const openShortcutHelp = useCallback(async () => {
     if (!desktopMode) { setIsShortcutsOpen(true); return; }
@@ -9835,6 +10065,38 @@ export function App() {
     currentUserId: currentUser?.id || '',
     openCommandBrowser: () => setCommandBrowserRequest((request) => request + 1)
   };
+
+  useEffect(() => {
+    if (!desktopMode) return undefined;
+    let unlisten;
+    listenTauriEvent('arc:desktop-theme-preferences', (event) => {
+      const change = event.payload || {};
+      if (change.appearance === 'dark' || change.appearance === 'light') {
+        const followsSystem = change.appearanceChoice === 'system';
+        setHasThemeChoice(!followsSystem);
+        setTheme(change.appearance);
+        if (followsSystem) safeStorageRemove('arc_theme');
+        else safeStorageSet('arc_theme', change.appearance);
+      }
+      if (typeof change.colorTheme === 'string') {
+        const nextTheme = normalizeThemePreset(change.colorTheme);
+        hasColorThemeChoiceRef.current = true;
+        setHasColorThemeChoice(true);
+        setColorTheme(nextTheme);
+        safeStorageSet('arc_color_theme_choice', 'true');
+        safeStorageSet('arc_color_theme', nextTheme);
+      }
+      if (typeof change.appIconTheme === 'string') {
+        const nextIconTheme = ['auto', ...THEME_PRESETS.map((preset) => preset.id)].includes(change.appIconTheme) ? change.appIconTheme : 'auto';
+        setSettings((current) => {
+          const nextSettings = { ...current, appIconTheme: nextIconTheme };
+          safeStorageSet('arc_editor_settings', JSON.stringify(nextSettings));
+          return nextSettings;
+        });
+      }
+    }).then((stop) => { unlisten = stop; }).catch(() => {});
+    return () => unlisten?.();
+  }, [desktopMode]);
 
   useEffect(() => {
     if (!desktopMode) return undefined;
@@ -10047,20 +10309,20 @@ export function App() {
   };
 
   if (desktopPasskeyBridgeState) {
-    return <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-color-theme={colorTheme} data-release-channel={currentUpdateChannel} data-ui-scale={uiScale} data-font-scale={fontScale} data-reduce-motion={reduceMotion ? 'true' : undefined} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
-      <Suspense fallback={<main className="boot-screen"><div className="boot-mark"><img src="/arc.png" alt="ARC" /></div></main>}>
-        <DesktopPasskeyBridge />
+    return <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-color-theme={customTheme && !safeMode ? 'custom' : colorTheme} data-release-channel={currentUpdateChannel} data-app-icon-theme={settings.appIconTheme || 'auto'} data-ui-scale={uiScale} data-font-scale={fontScale} data-reduce-motion={reduceMotion ? 'true' : undefined} data-safe-mode={safeMode ? 'true' : undefined} data-high-contrast={settings.highContrast && !customTheme && !safeMode ? 'true' : undefined} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
+      <Suspense fallback={<main className="boot-screen"><div className="boot-mark"><img src={getThemeIconPath(colorTheme, settings.appIconTheme, currentUpdateChannel, 128, safeMode ? null : customTheme)} alt="ARC" /></div></main>}>
+        <DesktopPasskeyBridge appIconPath={getThemeIconPath(colorTheme, settings.appIconTheme, currentUpdateChannel, 128, safeMode ? null : customTheme)} />
       </Suspense>
     </div>;
   }
 
   if (!isReady) {
-    return <main className="boot-screen" data-theme={theme} data-color-theme={colorTheme} data-release-channel={currentUpdateChannel}><div className="boot-mark"><img src="/arc.png" alt="ARC" /></div></main>;
+    return <main id="arc-screen-boot" data-theme-scope="screen.boot" className="boot-screen" data-theme={theme} data-color-theme={customTheme && !safeMode ? 'custom' : colorTheme} data-release-channel={currentUpdateChannel}><div className="boot-mark"><img src={getThemeIconPath(colorTheme, settings.appIconTheme, currentUpdateChannel, 128, safeMode ? null : customTheme)} alt="ARC" /></div></main>;
   }
 
   if (workspaceSwitchOpen || needsSetup || needsProjectOnboarding || !authToken || !currentUser) {
     return (
-      <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-color-theme={colorTheme} data-release-channel={currentUpdateChannel} data-ui-scale={uiScale} data-font-scale={fontScale} data-compact-context={settings.compactContextMenus ? 'true' : undefined} data-reduce-motion={reduceMotion ? 'true' : undefined} onContextMenu={(event) => { if (desktopMode) event.preventDefault(); }} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
+      <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-color-theme={customTheme && !safeMode ? 'custom' : colorTheme} data-release-channel={currentUpdateChannel} data-app-icon-theme={settings.appIconTheme || 'auto'} data-ui-scale={uiScale} data-font-scale={fontScale} data-compact-context={settings.compactContextMenus ? 'true' : undefined} data-reduce-motion={reduceMotion ? 'true' : undefined} data-safe-mode={safeMode ? 'true' : undefined} data-high-contrast={settings.highContrast && !customTheme && !safeMode ? 'true' : undefined} onContextMenu={(event) => { if (desktopMode) event.preventDefault(); }} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
         <Suspense fallback={<LazyFeatureLoading label="Loading ARC Studio…" kind="page" isDesktop={desktopMode} />}><SplashScreen
           studioVersion={studioVersion}
           releaseChannel={currentUpdateChannel}
@@ -10069,7 +10331,11 @@ export function App() {
           needsProjectOnboarding={needsProjectOnboarding}
           projectStarters={projectStarters.map((starter) => ({ ...starter, Icon: PROJECT_STARTER_ICONS[starter.id] || PackageOpen }))}
           theme={theme}
-          colorTheme={colorTheme}
+          colorTheme={customTheme && !safeMode ? 'custom' : colorTheme}
+          customShaderSource={!safeMode && customTheme?.splash?.profile === 'custom' ? customTheme.splash.source : ''}
+          safeMode={safeMode}
+          appIconPath={getThemeIconPath(colorTheme, settings.appIconTheme, currentUpdateChannel, 128, safeMode ? null : customTheme)}
+          hideThemeToggle={intelMacDevDesktop}
           workspaceMode={workspaceMode}
           startOnRemoteWorkspace={desktopMode && workspaceSwitchOpen}
           remoteWorkspaceUrl={remoteWorkspaceUrl}
@@ -10097,7 +10363,7 @@ export function App() {
           workspaceSupportsPasskeys={workspaceSupportsPasskeys}
           canResetPrimaryAdminWithMasterKey={canResetPrimaryAdminWithMasterKey}
           onAuthComplete={async (...args) => { setWorkspaceSwitchOpen(false); return handleAuthComplete(...args); }} /></Suspense>
-        <ThemeCursorTrail colorTheme={colorTheme} enabled={settings.themeCursorTrail !== false} reducedMotion={reduceMotion} />
+        <ThemeCursorTrail colorTheme={colorTheme} customTheme={customTheme} enabled={!safeMode && settings.themeCursorTrail !== false} reducedMotion={reduceMotion} />
         <ToastContainer />
         <TooltipLayer />
         <SelectionContextMenu />
@@ -10106,8 +10372,8 @@ export function App() {
   }
 
   return (
-    <div className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-color-theme={colorTheme} data-release-channel={currentUpdateChannel} data-ui-scale={uiScale} data-font-scale={fontScale} data-compact-context={settings.compactContextMenus ? 'true' : undefined} data-reduce-motion={reduceMotion ? 'true' : undefined} onContextMenu={(event) => { if (desktopMode) event.preventDefault(); }} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
-      <ThemeCursorTrail colorTheme={colorTheme} enabled={settings.themeCursorTrail !== false} reducedMotion={reduceMotion} />
+    <div id="arc-screen-editor" data-theme-scope="screen.editor" className={`app-root ${macOSDesktop ? 'is-macos' : ''}`} data-theme={theme} data-color-theme={customTheme && !safeMode ? 'custom' : colorTheme} data-release-channel={currentUpdateChannel} data-app-icon-theme={settings.appIconTheme || 'auto'} data-ui-scale={uiScale} data-font-scale={fontScale} data-compact-context={settings.compactContextMenus ? 'true' : undefined} data-reduce-motion={reduceMotion ? 'true' : undefined} data-safe-mode={safeMode ? 'true' : undefined} data-high-contrast={settings.highContrast && !customTheme && !safeMode ? 'true' : undefined} onContextMenu={(event) => { if (desktopMode) event.preventDefault(); }} style={{ '--arc-ui-scale': Number(uiScale) / 100, '--arc-font-scale': Number(fontScale) / 100 }}>
+      <ThemeCursorTrail colorTheme={colorTheme} customTheme={customTheme} enabled={!safeMode && settings.themeCursorTrail !== false} reducedMotion={reduceMotion} />
       {showLandscapePrompt && <div className="mobile-landscape-prompt" role="status">
         <span>ARC Studio works best in landscape. Rotate your phone for more canvas space.</span>
         <button type="button" onClick={async () => {
@@ -10135,6 +10401,7 @@ export function App() {
         botStatus={botStatus}
         networkOnline={networkOnline}
         botProfile={botProfile}
+        hasBotToken={projectHasBotToken}
         currentUser={currentUser}
         localWorkspace={localDesktopWorkspace}
         isLocked={isLocked || !canWriteGraphs}
@@ -10211,11 +10478,12 @@ export function App() {
         <aside className="workspace-rail" aria-label="Workspace tools">
           <button data-sidebar="projects" className={`rail-button rail-button-primary ${isProjectsOpen ? 'is-selected' : ''}`} onClick={() => { setProjectError(''); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(false); setIsProjectsOpen((open) => !open); }} title={`${projects.find((project) => project.id === activeProjectId)?.name || 'Projects'} · manage projects`} aria-label="Projects"><span className="rail-projects-icon"><Folder size={18} /><i><Plus size={9} strokeWidth={3} /></i></span></button>
           <div className="rail-divider" />
-          <button data-sidebar="library" className={`rail-button ${isLibraryOpen ? 'is-selected' : ''}`} onClick={() => { setIsProjectsOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(false); setIsLibraryOpen((open) => !open); }} title="Graph library (Shift + L)" aria-label="Graph library"><FolderTree size={17} /></button>
+          <button data-sidebar="library" className={`rail-button ${isLibraryOpen ? 'is-selected' : ''}`} onClick={() => { setIsProjectsOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(false); setIsLibraryOpen((open) => !open); }} data-tooltip={libraryTooltip} aria-label="Graph library"><FolderTree size={17} /></button>
           <button data-sidebar="variables" className={`rail-button ${isVariablesOpen ? 'is-selected' : ''}`} onClick={() => { setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen((open) => !open); }} title="Graph variables" aria-label="Graph variables"><Database size={17} /></button>
           <button data-sidebar="bot" className={`rail-button ${isBotSidebarOpen ? 'is-selected' : ''}`} onClick={() => { setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsVariablesOpen(false); setIsBotSidebarOpen((open) => !open); }} title="App settings and profile" aria-label="App settings and profile"><Bot size={17} /></button>
           <button data-sidebar="plugins" className={`rail-button ${isPluginStoreOpen ? 'is-selected' : ''}`} onClick={() => { setIsProjectsOpen(false); setIsLibraryOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(false); setIsPluginStoreOpen((open) => !open); }} title="Plugin store" aria-label="Plugin store"><PackageOpen size={17} /></button>
-          <button className="rail-button" onClick={openEditorSettings} title="Canvas settings" aria-label="Canvas settings"><SlidersHorizontal size={17} /></button>
+          <button className="rail-button" data-tooltip={searchPaletteTooltip} onClick={() => { setIsPaletteOpen(false); setIsCommandPaletteOpen(true); }} aria-label="Search"><Search size={17} /></button>
+          <button className="rail-button" onClick={() => openEditorSettings()} title="Editor settings" aria-label="Editor settings"><SlidersHorizontal size={17} /></button>
           {localDesktopWorkspace && <button className="rail-button" onClick={handleAutoLayout} title="Arrange nodes" aria-label="Arrange nodes"><LayoutGrid size={17} /></button>}
           <button className="rail-button" onClick={() => handleExportGraph()} disabled={anyStudioOpenForActiveGraph || !activeGraph?.nodes?.length} title={anyStudioOpenForActiveGraph ? 'Close the open studio before exporting this graph' : !activeGraph ? 'Open a graph to export it' : activeGraph.nodes?.length ? 'Export graph' : 'Add a node before exporting this graph'} aria-label="Export graph"><Braces size={17} /></button>
           <div className="rail-spacer" />
@@ -10269,6 +10537,8 @@ export function App() {
             standaloneTab={Boolean(embedStudio.standaloneTab)}
             initialTab={embedStudio.kind === 'components-v2' ? 'components' : embedStudio.route?.tab}
             initialViewState={studioViewStatesRef.current.get(embedStudio.collabId)}
+            pendingImportFile={embedStudio.pendingImportFile}
+            onPendingImportFileHandled={() => setEmbedStudio((current) => current?.pendingImportFile ? { ...current, pendingImportFile: null } : current)}
             onViewStateChange={(viewState) => studioViewStatesRef.current.set(embedStudio.collabId, viewState)}
             isEmbedWired={Boolean(embedStudio.isEmbedWired)}
             isComponentsWired={Boolean(embedStudio.isComponentsWired)}
@@ -10288,7 +10558,7 @@ export function App() {
             theme={theme}
             collaborators={studioCollaborators}
             onNameChange={(name) => updateEmbedStudioDraft({ name })}
-            onIssuesChange={(hasIssues) => { setStudioWorkspaceTab((tab) => tab?.id === embedStudio.collabId && tab.hasIssues !== hasIssues ? { ...tab, hasIssues } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === embedStudio.collabId ? { ...tab, hasIssues } : tab)); }}
+            onIssuesChange={handleEmbedStudioIssuesChange}
             onBlocksChange={(blocksOrUpdater) => updateEmbedStudioDraft(typeof blocksOrUpdater === 'function' ? (current) => ({ blocks: blocksOrUpdater(current.blocks || []) }) : { blocks: blocksOrUpdater })}
             attachments={embedStudio.attachments || []}
             mediaAssets={mediaAssets}
@@ -10318,6 +10588,7 @@ export function App() {
             key={discordTextStudio.collabId}
             label={discordTextStudio.label}
             contentType={discordTextStudio.contentType || ''}
+            language={discordTextStudio.language || ''}
             value={discordTextStudio.value}
             readOnly={Boolean(discordTextStudio.readOnly)}
             plainText={Boolean(discordTextStudio.plainText)}
@@ -10392,9 +10663,11 @@ export function App() {
             mode={modalStudio.mode || 'node'}
             standaloneTab={Boolean(modalStudio.standaloneTab)}
             initialViewState={studioViewStatesRef.current.get(modalStudio.collabId)}
+            pendingImportFile={modalStudio.pendingImportFile}
+            onPendingImportFileHandled={() => setModalStudio((current) => current?.pendingImportFile ? { ...current, pendingImportFile: null } : current)}
             onViewStateChange={(viewState) => studioViewStatesRef.current.set(modalStudio.collabId, viewState)}
             assetName={modalStudio.name || ''}
-            onNameChange={(name) => { setModalStudio((current) => { if (!current) return current; const next = { ...current, name }; const draft = { name, modal: next.modal || {} }; if (current.collabId) sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft }); return next; }); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
+            onNameChange={(name) => { setModalStudio((current) => { if (!current) return current; const next = { ...current, name, isDirty: true }; const draft = { name, modal: next.modal || {} }; if (current.collabId) sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft }); return next; }); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
             onSaveAsset={persistModalAsset}
             graphName={activeGraph?.name || 'Untitled graph'}
             nodeName={modalStudio.nodeName}
@@ -10545,7 +10818,7 @@ export function App() {
           </div>
           {isLocked && <div className="canvas-lock-state"><LockKeyhole size={13} /> Locked</div>}
           </div>
-          {isLibraryOpen && <Suspense fallback={<LazyFeatureLoading label="Opening Library…" kind="sidebar" isDesktop={desktopMode} width={sidebarWidths.library} />}><GraphLibraryPanel definitions={availableNodeDefinitions} newNodesUserKey={newNodesUserKey} graphActivity={projectCollaboration.projectId === activeProjectId ? projectCollaboration.graphActivity || [] : []} sidebarWidth={sidebarWidths.library} onSidebarResize={(width) => handleSidebarResize('library', width)} activeSection={librarySection} onActiveSectionChange={setLibrarySection} usageScope={activeProjectId} desktopMode={desktopMode} dockOpen={isControlDockOpen} showFrequentlyUsed={settings.showFrequentlyUsedLibraryItems !== false} shortcuts={settings.shortcuts} shortcutPlatform={shortcutPlatform} canImportGraph={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} canEditGraphs={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} unsavedGraphIds={tabs.filter((tab) => tab.isDirty || !savedGraphs.some((saved) => saved.id === tab.id)).map((tab) => tab.id)} onSetGraphEnabled={setGraphEnabled} onImportGraph={handleImportGraph} graphs={savedGraphs} graphValidationReports={graphValidationReportsMap} templates={graphTemplates} snapshots={graphSnapshots} nodePrefabs={nodePrefabs} embedAssets={embedAssets} mediaAssets={mediaAssets} regressionTests={regressionTests} graphVariables={availableVariables} defaultGraphId={defaultGraphId} activeGraph={activeGraph} openGraphIds={tabs.map((tab) => tab.id)} activeTabId={activeTabId} onClose={() => setIsLibraryOpen(false)} onOpenGraph={handleOpenGraph} onOpenGraphReview={handleOpenGraphReview} onUseTemplate={(template) => handleAddTab(template)} onCreateGraph={handleAddBlankGraph} onCreateFunction={handleAddFunctionGraph} onDeleteGraph={handleDeleteSavedGraph} onDeleteGraphs={handleDeleteSavedGraphs} onDuplicateGraph={handleDuplicateGraph} onRenameGraph={handleRenameGraph} onSaveGraph={handleSaveGraph} onSaveTemplate={handleSaveGraphTemplate} onDeleteTemplate={handleDeleteGraphTemplate} onSetDefault={handleSetDefaultGraph} onExportGraph={handleExportGraph} onExportBot={handleExportBot} exportInProgress={exportInProgress} onAddNode={handlePlaceNode} onAddPrefab={(prefab) => handleDropNode({ type: 'prefab', prefabId: prefab.id })} onDeletePrefab={handleDeleteNodePrefab} onCreateEmbed={createEmbedAsset} onCreateComponentsV2={createComponentsV2Asset} onCreateModal={createModalAsset} onOpenEmbed={openEmbedAsset} onOpenModal={openModalAsset} onDeleteEmbed={handleDeleteEmbedAsset} onManageVariables={() => { setRequestedVariableView('variables'); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onManageMedia={() => { setRequestedVariableView('media'); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onCreateSnapshot={async (graph, name) => {
+          {isLibraryOpen && <Suspense fallback={<LazyFeatureLoading label="Opening Library…" kind="sidebar" isDesktop={desktopMode} width={sidebarWidths.library} />}><GraphLibraryPanel definitions={availableNodeDefinitions} newNodesUserKey={newNodesUserKey} graphActivity={projectCollaboration.projectId === activeProjectId ? projectCollaboration.graphActivity || [] : []} sidebarWidth={sidebarWidths.library} onSidebarResize={(width) => handleSidebarResize('library', width)} activeSection={librarySection} onActiveSectionChange={setLibrarySection} usageScope={activeProjectId} desktopMode={desktopMode} dockOpen={isControlDockOpen} showFrequentlyUsed={settings.showFrequentlyUsedLibraryItems !== false} shortcuts={settings.shortcuts} shortcutPlatform={shortcutPlatform} canImportGraph={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} canEditGraphs={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} unsavedGraphIds={tabs.filter((tab) => tab.isDirty || !savedGraphs.some((saved) => saved.id === tab.id)).map((tab) => tab.id)} onSetGraphEnabled={setGraphEnabled} onImportGraph={handleImportGraph} graphs={savedGraphs} graphValidationReports={graphValidationReportsMap} templates={graphTemplates} snapshots={graphSnapshots} nodePrefabs={nodePrefabs} embedAssets={embedAssets} mediaAssets={mediaAssets} regressionTests={regressionTests} graphVariables={availableVariables} defaultGraphId={defaultGraphId} activeGraph={activeGraph} openGraphIds={tabs.map((tab) => tab.id)} activeTabId={activeTabId} onClose={() => setIsLibraryOpen(false)} onOpenGraph={handleOpenGraph} onOpenGraphReview={handleOpenGraphReview} onUseTemplate={(template) => handleAddTab(template)} onCreateGraph={handleAddBlankGraph} onCreateFunction={handleAddFunctionGraph} onDeleteGraph={handleDeleteSavedGraph} onDeleteGraphs={handleDeleteSavedGraphs} onDuplicateGraph={handleDuplicateGraph} onRenameGraph={handleRenameGraph} onSaveGraph={handleSaveGraph} onSaveTemplate={handleSaveGraphTemplate} onDeleteTemplate={handleDeleteGraphTemplate} onSetDefault={handleSetDefaultGraph} onExportGraph={handleExportGraph} onExportBot={handleExportBot} exportInProgress={exportInProgress} onAddNode={handlePlaceNode} onAddPrefab={(prefab) => handleDropNode({ type: 'prefab', prefabId: prefab.id })} onDeletePrefab={handleDeleteNodePrefab} onCreateEmbed={createEmbedAsset} onCreateComponentsV2={createComponentsV2Asset} onCreateModal={createModalAsset} onOpenEmbed={openEmbedAsset} onOpenModal={openModalAsset} onDeleteEmbed={handleDeleteEmbedAsset} onManageVariables={(variable) => { const scope = variable?.scope === 'graph' ? 'graph' : 'project'; setRequestedVariableView('variables'); setRequestedVariableFocus(variable ? { id: variable.id, scope, requestId: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}` } : null); setVariableScope(scope); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onManageMedia={() => { setRequestedVariableView('media'); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onCreateSnapshot={async (graph, name) => {
             await ensureWorkspaceGraphsSaved();
             const response = await fetch(apiUrl(`/api/graphs/${encodeURIComponent(graph.id)}/snapshots`), { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-arc-token': authToken }, body: JSON.stringify({ graph, name }) });
             const data = await response.json();
@@ -10710,7 +10983,7 @@ export function App() {
           </div>}
           <LazyMountedFeature Component={BotSettingsModal} isOpen={isBotSidebarOpen} loadingLabel="Opening app settings…" loadingKind="sidebar" isDesktop={desktopMode} presentation="sidebar" sidebarWidth={sidebarWidths.bot} onSidebarResize={(width) => handleSidebarResize('bot', width)} onClose={() => setIsBotSidebarOpen(false)} onViewCommands={() => setCommandBrowserRequest((request) => request + 1)} authToken={authToken} profile={botProfile} onProfileChange={setBotProfile} />
           <LazyMountedFeature Component={PluginStoreModal} isOpen={isPluginStoreOpen} loadingLabel="Opening Plugin Store…" loadingKind="sidebar" isDesktop={desktopMode} sidebarWidth={sidebarWidths.plugins} onSidebarResize={(width) => handleSidebarResize('plugins', width)} onClose={() => setIsPluginStoreOpen(false)} authToken={authToken} canInstall={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} canImportLocal={Boolean(currentUser?.permissions?.includes('*') || (currentUser?.permissions?.includes('graphs:write') && currentUser?.permissions?.includes('plugins:import-local')))} canManageSource={currentUser?.permissions?.includes('*')} onInstalled={handlePluginsChanged} />
-          <LazyMountedFeature Component={GraphVariablesModal} isOpen={isVariablesOpen} requestedView={requestedVariableView} loadingLabel="Opening variables…" loadingKind="sidebar" isDesktop={desktopMode} presentation="sidebar" sidebarWidth={sidebarWidths.variables} activeScope={variableScope} onScopeChange={setVariableScope} onSidebarResize={(width) => handleSidebarResize('variables', width)} onClose={() => setIsVariablesOpen(false)} variables={graphVariables.filter((variable) => !variable.nodeOwned)} projectVariables={projectVariables} mediaAssets={mediaAssets} hasBotToken={projectHasBotToken} onUploadMedia={uploadProjectMedia} onDownloadMedia={downloadProjectMedia} onDeleteMedia={deleteProjectMedia} onLoadMediaContent={loadProjectMediaContent} onOpenTextAsset={openProjectMediaText} canEdit={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} canEditGraph={Boolean(activeGraph && (currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write')))} canEditProject={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} onChange={handleVariablesChange} onProjectChange={handleProjectVariablesChange} onOpenTextEditor={openVariableTextEditor} onRestoreSystemVariable={handleRestoreSystemVariable} isSaving={savingProjectVariables || savingGraphIds.includes(activeTabId)} />
+          <LazyMountedFeature Component={GraphVariablesModal} isOpen={isVariablesOpen} requestedView={requestedVariableView} requestedVariableFocus={requestedVariableFocus} loadingLabel="Opening variables…" loadingKind="sidebar" isDesktop={desktopMode} presentation="sidebar" sidebarWidth={sidebarWidths.variables} activeScope={variableScope} onScopeChange={setVariableScope} onSidebarResize={(width) => handleSidebarResize('variables', width)} onClose={() => setIsVariablesOpen(false)} variables={graphVariables.filter((variable) => !variable.nodeOwned)} projectVariables={projectVariables} mediaAssets={mediaAssets} hasBotToken={projectHasBotToken} onUploadMedia={uploadProjectMedia} onDownloadMedia={downloadProjectMedia} onDeleteMedia={deleteProjectMedia} onLoadMediaContent={loadProjectMediaContent} onOpenTextAsset={openProjectMediaText} canEdit={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} canEditGraph={Boolean(activeGraph && (currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write')))} canEditProject={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} onChange={handleVariablesChange} onProjectChange={handleProjectVariablesChange} onRequestConfirmation={requestConfirmation} onOpenTextEditor={openVariableTextEditor} onRestoreSystemVariable={handleRestoreSystemVariable} isSaving={savingProjectVariables || savingGraphIds.includes(activeTabId)} />
         </main>
       </div>
 
@@ -10721,6 +10994,7 @@ export function App() {
         networkOnline={networkOnline}
         botMetrics={botMetrics}
         botProfile={botProfile}
+        hasBotToken={projectHasBotToken}
         cachedAppEmojis={appEmojis}
         onEmojisChange={handleAppEmojisChange}
         activeTabId={activeTabId}
@@ -10733,6 +11007,11 @@ export function App() {
         nodeDefinitions={availableNodeDefinitions}
         compactContextMenus={settings.compactContextMenus}
         debugMode={settings.debugMode === true}
+        colorTheme={colorTheme}
+        customTheme={customTheme}
+        onCustomThemeChange={handleCustomThemeChange}
+        appearanceMode={theme}
+        safeMode={safeMode}
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
         autoResizeDockOnScroll={settings.autoResizeDockOnScroll !== false}
@@ -10751,7 +11030,7 @@ export function App() {
         onOpenGraph={handleOpenGraph}
         onTraceLog={traceGraphNode}
         onTraceIssue={traceGraphNode}
-        onOpenTextStudio={(label, value, maxLength, applyValue) => openDiscordTextStudio(null, null, label, value, maxLength, applyValue)}
+        onOpenTextStudio={(label, value, maxLength, applyValue, standaloneTab = false, language = '', plainText = false) => openDiscordTextStudio(null, null, label, value, maxLength, applyValue, '', null, null, standaloneTab, language, plainText)}
         onRegressionTestsChange={(tests, projectId) => { if (projectId === activeProjectId) setRegressionTests(tests); }}
         onOpenChange={setIsControlDockOpen}
       />
@@ -10761,18 +11040,28 @@ export function App() {
         graphs={[...graphLookup.values()]}
         definitions={availableNodeDefinitions}
         plugins={installedPlugins}
+        desktopMode={desktopMode}
+        localWorkspace={localDesktopWorkspace}
+        externalWorkspace={!desktopMode || workspaceMode === 'remote'}
+        passkeysSupported={workspaceSupportsPasskeys}
+        customTheme={Boolean(customTheme)}
+        cursorTrailAvailable={Boolean(getThemeVisualEffects(colorTheme, customTheme)?.cursorTrail)}
         onClose={() => setIsCommandPaletteOpen(false)}
         onAddNode={handlePlaceNode}
         onOpenGraph={handleOpenGraph}
         onOpenPlugin={() => { setIsCommandPaletteOpen(false); setIsLibraryOpen(false); setIsProjectsOpen(false); setIsPluginStoreOpen(true); }}
+        onOpenSettings={openEditorSettingsFromSearch}
         onGoToNode={traceGraphNode}
       />
-      <EmojiPickerOverlay appEmojis={appEmojis} shortcut={(desktopMode ? settings.shortcuts?.emojiPicker : null) || DEFAULT_SHORTCUTS.emojiPicker} desktopMode={desktopMode} />
+      <EmojiPickerOverlay appEmojis={appEmojis} shortcut={settings.shortcuts?.emojiPicker || DEFAULT_SHORTCUTS.emojiPicker} desktopMode={desktopMode} />
       <LazyMountedFeature Component={EditorSettingsModal} isOpen={isSettingsOpen} loadingLabel="Opening settings…" isDesktop={desktopMode}
         onClose={() => setIsSettingsOpen(false)}
         initialTab={settingsInitialTab}
+        initialSettingId={settingsInitialSettingId}
         aboutOnly={settingsAboutOnly}
         settings={settings}
+        safeMode={safeMode}
+        onSafeModeChange={handleSafeModeChange}
         onUpdateSettings={handleUpdateSettings}
         appUpdate={appUpdate}
         serverUpdate={serverUpdate}
@@ -10796,6 +11085,9 @@ export function App() {
         onThemeChange={handleThemeChange}
         colorTheme={colorTheme}
         onColorThemeChange={handleColorThemeChange}
+        customTheme={customTheme}
+        onCustomThemeChange={handleCustomThemeChange}
+        onReviewTheme={setThemeReviewCandidate}
         authToken={authToken}
         activeProjectId={activeProjectId}
         workspaceOrigin={workspaceMode === 'remote' ? remoteWorkspaceUrl : window.location.origin}
@@ -10805,9 +11097,11 @@ export function App() {
         canManageIdleDisconnect={Boolean(currentUser?.permissions?.includes('*') || projects.find((project) => project.id === activeProjectId)?.ownerId === currentUser?.id)}
         onSetIdleDisconnectMinutes={handleSetIdleDisconnectMinutes}
       />
-      {isShortcutsOpen && <Modal isOpen onClose={() => setIsShortcutsOpen(false)} title="Keyboard shortcuts" subtitle="ARC Studio editor" icon={CircleHelp}>
+      <ThemeReviewModal theme={themeReviewCandidate?.theme} warnings={themeReviewCandidate?.warnings} onClose={() => setThemeReviewCandidate(null)} onApply={(candidate) => { handleCustomThemeChange(candidate); setThemeReviewCandidate(null); }} />
+      {isShortcutsOpen && <Modal isOpen onClose={() => setIsShortcutsOpen(false)} title="Keyboard shortcuts" subtitle="ARC Studio editor" icon={CircleHelp} footer={!desktopMode && <button type="button" className="keyboard-shortcut-customize" onClick={() => { setIsShortcutsOpen(false); void openEditorSettings('shortcuts'); }}>Customize / view more</button>}>
         <div className="keyboard-shortcut-list">
           {getShortcutHelpRows({ settings, desktopMode, localDesktopWorkspace, shortcutPlatform }).map(([label, keys]) => <div className="keyboard-shortcut-row" key={label}><span>{label}</span><span className="keyboard-shortcut-keys" aria-label={keys}>{getShortcutDisplayTokens(keys).map((key, index, tokens) => {
+            if (key === 'Unassigned') return <span className="keyboard-shortcut-unassigned" key={`${key}-${index}`}>{key}</span>;
             const isSeparator = key === '/' || (key === '+' && tokens[index - 1] !== '+');
             if (isSeparator) return <span className="keyboard-shortcut-separator" key={`${key}-${index}`} aria-hidden="true">{key}</span>;
             const isModifier = ['⌘', '⇧', '⌥', 'Ctrl', 'Shift', 'Alt'].includes(key);
@@ -11247,8 +11541,8 @@ export function App() {
       </Modal>
       <LazyMountedFeature Component={UserManagementModal} isOpen={isUserMgmtOpen} loadingLabel="Opening Team access…" isDesktop={desktopMode} onClose={() => setIsUserMgmtOpen(false)} authToken={authToken} currentUsername={currentUser?.username} currentUserId={currentUser?.id} onCurrentUserChange={setCurrentUser} />
       {fileDropCanvasBounds && document.querySelector('.canvas-workspace') && createPortal(
-        <div className="global-file-drop-overlay" style={fileDropCanvasBounds} aria-label="Drop .arcproject or .arcgraph file to import">
-          Drop .arcproject or .arcgraph here to import
+        <div className="global-file-drop-overlay" style={fileDropCanvasBounds} aria-label="Drop an ARC graph, project, or theme file to import">
+          Drop .arcgraph, .arcproject, or .theme.arc here to import
         </div>,
         document.querySelector('.canvas-workspace')
       )}
