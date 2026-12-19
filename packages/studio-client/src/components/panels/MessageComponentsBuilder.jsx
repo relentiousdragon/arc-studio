@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, ExternalLink, Plus, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, ExternalLink, MoreHorizontal, Plus, Trash2, X } from 'lucide-react';
 import { AnimatedCheckbox, AnimatedDropdown } from '../ui/CustomControls.jsx';
 import { DiscordTextField } from '../ui/DiscordTextField.jsx';
 import { CustomEmoji } from '../ui/CustomEmoji.jsx';
@@ -28,6 +28,11 @@ export const SELECT_COMPONENT_TYPES = {
   mentionable_select: 7,
   channel_select: 8
 };
+const MENU_ACTION_STYLES = [
+  { value: 'default', label: 'Default' },
+  { value: 'danger', label: 'Danger' },
+  { value: 'link', label: 'Link' }
+];
 
 const componentId = () => `component_${globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`}`;
 
@@ -170,6 +175,28 @@ export function createStringSelect() {
   };
 }
 
+export function createMenuActionItem(index = 1) {
+  return {
+    id: componentId(),
+    type: 'menu_action_item',
+    style: 'default',
+    label: `Action ${index}`,
+    customId: `menu_action_${Math.random().toString(36).slice(2, 7)}`,
+    url: '',
+    description: '',
+    emoji: '',
+    disabled: false
+  };
+}
+
+export function createOverflowMenu() {
+  return {
+    id: componentId(),
+    type: 'overflow_menu',
+    groups: [{ id: componentId(), label: '', components: [createMenuActionItem()] }]
+  };
+}
+
 export function toDiscordComponents(rows = [], appEmojis = []) {
   return rows.filter((row) => row.components?.length).slice(0, 5).map((row) => ({
     type: 1,
@@ -217,6 +244,11 @@ export function MessageComponentsBuilder({
   onFocusRow = null,
   focusOnly = false,
   canAddComponent = true,
+  canAddOverflowMenu = canAddComponent,
+  canAddSelectMenuRow = canAddComponent,
+  onAddSelectMenuRow,
+  allowOverflowMenus = false,
+  maxControlsPerRow = 5,
   desktopPointerDragFallback = false
 }) {
   const [internalSelectedId, setInternalSelectedId] = useState(null);
@@ -263,7 +295,7 @@ export function MessageComponentsBuilder({
   };
 
   const addButton = (row) => {
-    if (row.components.length >= 5 || !canAddComponent) return;
+    if (row.components.length >= maxControlsPerRow || !canAddComponent) return;
     const newBtn = createMessageButton('primary', `Button ${row.components.length + 1}`);
     patchRow(row.id, { components: [...row.components, newBtn] });
     setSelected(newBtn.id);
@@ -276,14 +308,23 @@ export function MessageComponentsBuilder({
     setSelected(newSelect.id);
   };
 
+  const addOverflowMenu = (row) => {
+    if (!allowOverflowMenus || !canAddOverflowMenu || row.components.length >= maxControlsPerRow || row.components.some((component) => SELECT_COMPONENT_TYPES[component.type])) return;
+    const menu = createOverflowMenu();
+    patchRow(row.id, { components: [...row.components, menu] });
+    setSelected(menu.id);
+  };
+
   const addPaletteItem = (type) => {
-    if (!canAddComponent) return;
+    if (!canAddComponent || (type === 'overflow_menu' && !canAddOverflowMenu)) return;
     if (type !== 'row') {
-      const compatibleRow = rows.find((row) => type === 'button'
-        ? row.components.length < 5 && !row.components.some((component) => SELECT_COMPONENT_TYPES[component.type])
+      const compatibleRow = rows.find((row) => ['button', 'overflow_menu'].includes(type)
+        ? row.components.length < maxControlsPerRow && !row.components.some((component) => SELECT_COMPONENT_TYPES[component.type])
         : row.components.length === 0);
       if (compatibleRow) {
-        const component = type === 'button' ? createMessageButton('primary', `Button ${compatibleRow.components.length + 1}`) : createStringSelect();
+        const component = type === 'button'
+          ? createMessageButton('primary', `Button ${compatibleRow.components.length + 1}`)
+          : type === 'overflow_menu' ? createOverflowMenu() : createStringSelect();
         patchRow(compatibleRow.id, { components: [...compatibleRow.components, component] });
         onFocusRow?.(compatibleRow.id, component.id);
         setSelected(component.id);
@@ -299,6 +340,10 @@ export function MessageComponentsBuilder({
       selectedId = button.id;
     } else if (type === 'select') {
       const menu = createStringSelect();
+      row.components = [menu];
+      selectedId = menu.id;
+    } else if (type === 'overflow_menu' && allowOverflowMenus) {
+      const menu = createOverflowMenu();
       row.components = [menu];
       selectedId = menu.id;
     }
@@ -331,7 +376,7 @@ export function MessageComponentsBuilder({
       {!focusOnly && <div className="component-builder-heading">
         <div>
           <strong>{allowMultipleRows ? 'Action Rows & Interactive Components' : 'Interactive Controls'}</strong>
-          <span>{allowMultipleRows ? 'Compose up to 5 action rows. Each row can hold up to 5 buttons or 1 select menu.' : 'This row can hold up to 5 buttons or one select menu.'}</span>
+          <span>{allowMultipleRows ? 'Compose up to 5 action rows. Each row can hold up to 5 buttons or 1 select menu.' : maxControlsPerRow === 1 ? 'This section accessory can hold one control.' : 'This row can hold up to 5 buttons or one select menu.'}</span>
         </div>
         {allowMultipleRows && <button
           type="button"
@@ -345,11 +390,13 @@ export function MessageComponentsBuilder({
       </div>}
 
       {focusOnly && allowMultipleRows && <div className="component-creation-palette" aria-label="Add message components">
-        {[['button', 'Button'], ['select', 'Select menu'], ['row', 'Action row']].map(([type, label]) => {
+        {[['button', 'Button'], ['select', 'Select menu'], ...(allowOverflowMenus ? [['overflow_menu', 'Overflow menu']] : []), ['row', 'Action row']].map(([type, label]) => {
           const hasCompatibleRow = rows.some((row) => type === 'button'
-            ? row.components.length < 5 && !row.components.some((component) => SELECT_COMPONENT_TYPES[component.type])
+            ? row.components.length < maxControlsPerRow && !row.components.some((component) => SELECT_COMPONENT_TYPES[component.type])
+            : type === 'overflow_menu'
+              ? row.components.length < maxControlsPerRow && !row.components.some((component) => SELECT_COMPONENT_TYPES[component.type])
             : type === 'select' && row.components.length === 0);
-          const disabled = !canAddComponent || (type === 'row' ? rows.length >= 5 : rows.length >= 5 && !hasCompatibleRow);
+          const disabled = !canAddComponent || (type === 'overflow_menu' && !canAddOverflowMenu) || (type === 'row' ? rows.length >= 5 : rows.length >= 5 && !hasCompatibleRow);
           return <button key={type} type="button" draggable={!desktopPointerDragFallback && !disabled} disabled={disabled} data-studio-palette-drag={desktopPointerDragFallback && !disabled ? JSON.stringify({ kind: 'palette', scope: 'components', type }) : undefined} onClick={() => addPaletteItem(type)} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'copy'; event.dataTransfer.setData('application/x-arc-studio-palette', JSON.stringify({ kind: 'palette', scope: 'components', type })); setNativePaletteDragPreview(event); }} title={disabled ? 'Discord supports at most 5 action rows' : `Add or drag ${label.toLowerCase()} to the preview`}><Plus size={13} />{label}</button>;
         })}
       </div>}
@@ -359,7 +406,7 @@ export function MessageComponentsBuilder({
           if (focusOnly && row.id !== focusedRowId) return null;
           const rowIndex = sourceRowIndex;
           const isSelectRow = row.components.length > 0 && SELECT_COMPONENT_TYPES[row.components[0]?.type];
-          const canAddMoreButtons = canAddComponent && !isSelectRow && row.components.length > 0 && row.components.length < 5;
+          const canAddMoreButtons = canAddComponent && !isSelectRow && row.components.length > 0 && row.components.length < maxControlsPerRow;
 
           return (
             <section className="component-action-row" key={row.id} data-component-row-id={row.id}>
@@ -367,7 +414,7 @@ export function MessageComponentsBuilder({
                 <div className="component-action-row-meta">
                   <span className="component-row-badge">Row {rowIndex + 1}</span>
                   <span className="component-row-count">
-                    {isSelectRow ? 'Select Menu' : `${row.components.length}/5 buttons`}
+                    {isSelectRow ? 'Select Menu' : `${row.components.length}/${maxControlsPerRow} controls`}
                   </span>
                 </div>
                 <div className="component-action-row-tools">
@@ -405,12 +452,15 @@ export function MessageComponentsBuilder({
                 {!row.components.length && (
                   <div className="component-row-empty">
                     <span className="component-empty-label">Empty row:</span>
-                    <button type="button" disabled={!canAddComponent} className="component-quick-add-btn" onClick={() => addButton(row)}>
+                    <button type="button" disabled={!canAddComponent} className="component-quick-add-btn" onClick={(event) => { event.stopPropagation(); addButton(row); }}>
                       <Plus size={13} /> Add Button
                     </button>
-                    <button type="button" disabled={!canAddComponent} className="component-quick-add-btn" onClick={() => addSelect(row)}>
+                    <button type="button" disabled={!canAddComponent} className="component-quick-add-btn" onClick={(event) => { event.stopPropagation(); addSelect(row); }}>
                       <Plus size={13} /> Add Select Menu
                     </button>
+                    {allowOverflowMenus && <button type="button" disabled={!canAddOverflowMenu} className="component-quick-add-btn" onClick={(event) => { event.stopPropagation(); addOverflowMenu(row); }}>
+                      <Plus size={13} /> Add Overflow Menu
+                    </button>}
                   </div>
                 )}
 
@@ -437,6 +487,10 @@ export function MessageComponentsBuilder({
                     );
                   }
 
+                  if (component.type === 'overflow_menu') {
+                    return <button key={component.id} type="button" className={`component-chip-button is-style-secondary ${isSelected ? 'is-selected' : ''}`} onClick={() => setSelected(isSelected ? null : component.id)} title="Click to configure the overflow menu"><MoreHorizontal size={15} /><span>Overflow menu</span></button>;
+                  }
+
                   return (
                     <button
                       key={component.id}
@@ -460,10 +514,32 @@ export function MessageComponentsBuilder({
                   <button
                     type="button"
                     className="component-track-add-btn"
-                    onClick={() => addButton(row)}
+                    onClick={(event) => { event.stopPropagation(); addButton(row); }}
                     title="Add another button to this row"
                   >
                     <Plus size={13} /> Button
+                  </button>
+                )}
+                {allowOverflowMenus && !isSelectRow && row.components.length > 0 && row.components.length < maxControlsPerRow && (
+                  <button
+                    type="button"
+                    disabled={!canAddComponent || !canAddOverflowMenu}
+                    className="component-track-add-btn"
+                    onClick={(event) => { event.stopPropagation(); addOverflowMenu(row); }}
+                    title="Add an overflow menu to this action row"
+                  >
+                    <Plus size={13} /> Overflow Menu
+                  </button>
+                )}
+                {onAddSelectMenuRow && row.components.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={!canAddSelectMenuRow}
+                    className="component-track-add-btn"
+                    onClick={(event) => { event.stopPropagation(); onAddSelectMenuRow(); }}
+                    title="Add a separate action row with a select menu. Select menus cannot share a row with buttons or overflow menus."
+                  >
+                    <Plus size={13} /> Select Menu
                   </button>
                 )}
               </div>
@@ -633,6 +709,45 @@ export function MessageComponentsBuilder({
                       </div>
                     </div>
                   );
+                }
+
+                if (component.type === 'overflow_menu') {
+                  const groups = component.groups || [];
+                  const itemCount = groups.reduce((total, group) => total + (group.components || []).length, 0);
+                  const patchGroups = (nextGroups) => patchComponent(row.id, component.id, { groups: nextGroups });
+                  const patchMenuItem = (groupIndex, itemIndex, patch) => patchGroups(groups.map((group, currentGroup) => currentGroup === groupIndex
+                    ? { ...group, components: (group.components || []).map((item, currentItem) => currentItem === itemIndex ? { ...item, ...patch } : item) }
+                    : group));
+                  return <div className="component-inspector-card" data-component-id={component.id}>
+                    <div className="component-inspector-header">
+                      <strong>Edit Overflow Menu</strong>
+                      <div className="component-inspector-actions">
+                        <button type="button" className="is-danger" title="Remove overflow menu" onClick={() => removeComponent(row, component.id)}><Trash2 size={12} /></button>
+                        <button type="button" title="Close inspector" onClick={() => setSelected(null)}><X size={13} /></button>
+                      </div>
+                    </div>
+                    <div className="component-option-list">
+                      <div className="component-option-heading">
+                        <span>Groups ({groups.length}/8) · Actions ({itemCount}/8)</span>
+                        <button type="button" disabled={groups.length >= 8 || itemCount >= 8 || !canAddComponent} onClick={() => patchGroups([...groups, { id: componentId(), label: '', components: [createMenuActionItem(itemCount + 1)] }])}><Plus size={11} /> Add group</button>
+                      </div>
+                      {groups.map((group, groupIndex) => <section className="overflow-menu-group" key={group.id || groupIndex}>
+                        <header><strong>Group {groupIndex + 1}</strong><button type="button" className="icon-button compact is-danger" disabled={groups.length <= 1} aria-label={`Remove group ${groupIndex + 1}`} onClick={() => patchGroups(groups.filter((_item, index) => index !== groupIndex))}><Trash2 size={12} /></button></header>
+                        <label className="component-field"><span>Group label (optional)</span><DiscordTextField value={group.label || ''} maxLength={80} onChange={(event) => patchGroups(groups.map((item, index) => index === groupIndex ? { ...item, label: event.target.value } : item))} placeholder="Actions" /></label>
+                        {(group.components || []).map((item, itemIndex) => <div className="overflow-menu-action" key={item.id || itemIndex}>
+                          <div className="component-inspector-header"><strong>Action {itemIndex + 1}</strong><button type="button" className="icon-button compact is-danger" aria-label={`Remove action ${itemIndex + 1}`} onClick={() => patchGroups(groups.map((entry, index) => index === groupIndex ? { ...entry, components: entry.components.filter((_action, actionIndex) => actionIndex !== itemIndex) } : entry))}><Trash2 size={12} /></button></div>
+                          <label className="component-field"><span>Style</span><AnimatedDropdown value={item.style || 'default'} options={MENU_ACTION_STYLES} onChange={(style) => patchMenuItem(groupIndex, itemIndex, { style, ...(style === 'link' ? { customId: '' } : { url: '' }) })} ariaLabel="Menu action item style" /></label>
+                          <label className="component-field"><span>Label</span><DiscordTextField value={item.label || ''} maxLength={80} onChange={(event) => patchMenuItem(groupIndex, itemIndex, { label: event.target.value })} placeholder="Action" /></label>
+                          <label className="component-field"><span>Description (optional)</span><DiscordTextField value={item.description || ''} maxLength={100} onChange={(event) => patchMenuItem(groupIndex, itemIndex, { description: event.target.value })} placeholder="Describe this action" /></label>
+                          <label className="component-field"><span>Emoji (optional)</span><SingleEmojiField appEmojis={appEmojis} value={item.emoji || ''} onChange={(emoji) => patchMenuItem(groupIndex, itemIndex, { emoji })} placeholder="Type : for emoji suggestions" /></label>
+                          {item.style === 'link'
+                            ? <label className="component-field"><span>Link URL</span><DiscordTextField type="url" value={item.url || ''} maxLength={512} onChange={(event) => patchMenuItem(groupIndex, itemIndex, { url: event.target.value })} placeholder="https://example.com" /></label>
+                            : <><label className="component-field"><span>Custom ID</span><DiscordTextField value={item.customId || ''} maxLength={100} onChange={(event) => patchMenuItem(groupIndex, itemIndex, { customId: event.target.value })} placeholder="menu_action" /></label><div className="component-disabled-option"><AnimatedCheckbox checked={Boolean(item.disabled)} onChange={(disabled) => patchMenuItem(groupIndex, itemIndex, { disabled })} label={`Disable action ${itemIndex + 1}`} /><span>Disabled</span></div></>}
+                        </div>)}
+                        <button type="button" className="modal-builder-add-option" disabled={itemCount >= 8 || !canAddComponent} onClick={() => patchGroups(groups.map((entry, index) => index === groupIndex ? { ...entry, components: [...(entry.components || []), createMenuActionItem(itemCount + 1)] } : entry))}><Plus size={12} /> Add action item <small>{itemCount}/8</small></button>
+                      </section>)}
+                    </div>
+                  </div>;
                 }
 //
                 return (
