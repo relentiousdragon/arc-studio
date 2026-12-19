@@ -34,7 +34,8 @@ const chatHasHiddenMessagesAbove = (feed, isHistory, hasOlderMessages) => {
 };
 const COLLABORATOR_COLORS = ['#63b3ed', '#f687b3', '#68d391', '#f6ad55', '#b794f4', '#4fd1c5', '#fc8181', '#90cdf4', '#fbd38d', '#9ae6b4'];
 const LARGE_GRAPH_NODE_LIMIT = 28;
-const LARGE_GRAPH_WIRE_LIMIT = 64;
+const DENSE_GRAPH_WIRE_LIMIT = 64;
+const VERY_DENSE_GRAPH_WIRE_LIMIT = 128;
 const FAST_GRAPH_WIRE_LIMIT = 10;
 const OPTIMAL_GRAPH_WIRE_LIMIT = 20;
 const AUTO_REDUCED_GRAPH_WIRE_LIMIT = 10;
@@ -1219,8 +1220,10 @@ export function NodeCanvas({
     ? clamp(Number(rendererDebug.wireIndexThreshold), 10, 2000)
     : automaticWireIndexThreshold;
   const wirePulse = wirePulseSetting ?? true;
-  const reduceWireColorNoise = nodes.length >= LARGE_GRAPH_NODE_LIMIT || connections.length >= LARGE_GRAPH_WIRE_LIMIT;
   const denseWiring = connections.length >= 14;
+  const singleWireOpacity = connections.length >= VERY_DENSE_GRAPH_WIRE_LIMIT
+    ? 0.7
+    : connections.length >= DENSE_GRAPH_WIRE_LIMIT ? 0.76 : 0.84;
   const wireFanout = useMemo(() => {
     const counts = new Map();
     const orders = new Map();
@@ -4710,7 +4713,14 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     const targetPin = nodeDefinitionsById.get(targetNode?.id)?.inputs?.find((pin) => pin.id === connection.targetPinId);
     const sourceType = sourcePin?.colorType || sourcePin?.type;
     const targetType = targetPin?.colorType || targetPin?.type;
-    const pinColor = PinColors[sourceType || connection.type || targetType] || '#9299a6';
+    const wireType = sourceType || connection.type || targetType;
+    const wireColorForType = (type) => {
+      const fallback = PinColors[type] || '#9299a6';
+      return type === 'exec' || settings.themePinWireColors === false
+        ? fallback
+        : `var(--pin-${type}, ${fallback})`;
+    };
+    const pinColor = wireColorForType(wireType);
     const conversion = connection.conversion || getConversionType(sourceType, targetType);
     const needsConversion = Boolean(conversion);
     const active = activePulseNodeSet.has(connection.sourceNodeId) && activePulseNodeSet.has(connection.targetNodeId);
@@ -4720,13 +4730,11 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     const fanoutKey = `${connection.sourceNodeId}:${connection.sourcePinId}`;
     const fanout = wireFanout.counts.get(fanoutKey) || 1;
     const fanoutOrder = wireFanout.orders.get(connection.id) || 0;
-    const denseShades = [-13, -4, 5, -9, 2];
-    const shade = fanout > 1 ? (fanoutOrder % 2 === 0 ? -12 : 5) : denseWiring ? denseShades[(wireFanout.indices.get(connection.id) || 0) % denseShades.length] : 0;
-    const wireOpacity = fanout > 1 ? FANOUT_WIRE_OPACITIES[fanoutOrder % FANOUT_WIRE_OPACITIES.length] : denseWiring ? 0.68 : 0.84;
-    const muted = reduceWireColorNoise && !active && !isSelectedNodeWire;
+    const shade = fanout > 1 ? (fanoutOrder % 2 === 0 ? -12 : 5) : 0;
+    const wireOpacity = fanout > 1 ? FANOUT_WIRE_OPACITIES[fanoutOrder % FANOUT_WIRE_OPACITIES.length] : singleWireOpacity;
     const baseColor = shade ? shadeWireColor(pinColor, shade) : pinColor;
-    const sourceColor = needsConversion ? (PinColors[sourceType] || '#9299a6') : baseColor;
-    const targetColor = needsConversion ? (PinColors[targetType] || '#9299a6') : baseColor;
+    const sourceColor = needsConversion ? shadeWireColor(wireColorForType(sourceType), shade) : baseColor;
+    const targetColor = needsConversion ? shadeWireColor(wireColorForType(targetType), shade) : baseColor;
     const wireTooltip = onSimulationPath ? `Simulation path${isCurrentSimulationWire ? ' · current wire' : ''}${latestSimulationStep?.sincePreviousNodeMs != null && isCurrentSimulationWire ? ` · ${latestSimulationStep.sincePreviousNodeMs.toFixed(2)} ms since previous node` : ''}` : undefined;
     const visibleWire = needsConversion ? (
       <>
@@ -4741,7 +4749,7 @@ const previewOutput = (node, outputId, seen = new Set()) => {
       <path d={path} className={`wire-visible ${active && wirePulse ? 'wire-visible-active' : ''} ${isSelectedNodeWire ? 'wire-connected-selected' : ''}`} data-tooltip={wireTooltip} style={{ '--wire-color': baseColor }} />
     );
     return (
-      <g key={connection.id} className={`wire-group ${fanout > 1 ? 'is-fanout' : ''} ${denseWiring ? 'is-dense' : ''} ${reduceWireColorNoise && !active && !isSelectedNodeWire ? 'is-muted' : ''} ${isLocked ? 'is-locked' : ''} ${isSelectedNodeWire ? 'is-connected-selected' : ''} ${isPrimarySelectedWire ? 'is-primary-selection' : ''} ${onSimulationPath ? 'is-simulation-path' : ''} ${isCurrentSimulationWire ? 'is-simulation-current' : ''}`} data-wire-id={connection.id} style={{ '--wire-opacity': wireOpacity }}>
+      <g key={connection.id} className={`wire-group ${fanout > 1 ? 'is-fanout' : ''} ${denseWiring ? 'is-dense' : ''} ${isLocked ? 'is-locked' : ''} ${isSelectedNodeWire ? 'is-connected-selected' : ''} ${isPrimarySelectedWire ? 'is-primary-selection' : ''} ${onSimulationPath ? 'is-simulation-path' : ''} ${isCurrentSimulationWire ? 'is-simulation-current' : ''}`} data-wire-id={connection.id} style={{ '--wire-opacity': wireOpacity }}>
         <path d={path} className={`wire-hit-area${wireSpatialIndex && hoveredWireId === connection.id ? ' is-indexed-hit-target' : ''}`} data-tooltip={shiftHeld ? outputPreview : undefined} aria-label={settings.requireModifierToCutWires ? `Click or drag with ${shortcutPlatform === 'macos' ? 'Option' : 'Alt'} to disconnect, or click to reroute` : (settings.doubleClickWireToCut ? 'Single click to reroute, double click to disconnect' : 'Single click to disconnect, double click to reroute')} onClick={(event) => {
           if (Date.now() < suppressWireClickUntilRef.current) return;
           const altOrOptionHeld = Boolean(event.altKey || altDownRef.current);
@@ -5228,6 +5236,7 @@ const previewOutput = (node, outputId, seen = new Set()) => {
       data-performance={performanceReduced ? 'reduced' : 'normal'}
       data-canvas-quality={effectiveCanvasQuality}
       data-theme-node-outline={settings.themeColorNodeOutlines === true ? 'true' : undefined}
+      data-theme-pin-wire-colors={settings.themePinWireColors !== false ? 'true' : undefined}
       data-canvas-locked={isLocked ? 'true' : 'false'}
       data-hovered-wire={hoveredWireId ? 'true' : undefined}
       data-pin-descriptions={settings.pinDescriptionsAlways || shiftHeld ? 'true' : undefined}
@@ -5891,10 +5900,11 @@ function isTextTarget(target) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || Boolean(target.closest('.arc-dropdown')));
 }
 
-function shadeWireColor(hex, amount) {
-  const normalized = /^#[\da-f]{6}$/i.test(hex) ? hex.slice(1) : '9299a6';
-  const channels = [0, 2, 4].map((index) => Math.max(0, Math.min(255, Math.round(parseInt(normalized.slice(index, index + 2), 16) * (1 + amount / 100)))));
-  return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+function shadeWireColor(color, amount) {
+  if (!amount) return color;
+  const colorWeight = amount < 0 ? 100 + amount : 100 - amount;
+  const shade = amount < 0 ? 'black' : 'white';
+  return `color-mix(in srgb, ${color} ${colorWeight}%, ${shade})`;
 }
 
 function clamp(value, minimum, maximum) { return Math.max(minimum, Math.min(maximum, value)); }
