@@ -3,9 +3,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { PROJECT_MEDIA_MAX_FILE_BYTES } from './ProjectMediaConstants.js';
 import { validateArcAttachmentBytes } from '../storage/ArcArchive.js';
+export { PROJECT_MEDIA_MAX_FILE_BYTES } from './ProjectMediaConstants.js';
 
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_FILE_BYTES = PROJECT_MEDIA_MAX_FILE_BYTES;
 const MAX_ASSETS = 2000;
 //
 function cleanFilename(value) {
