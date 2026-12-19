@@ -1,5 +1,5 @@
 export default {
-  description: 'Fires when a message component button is pressed',
+  description: 'Fires when a message button or menu action item is pressed',
   type: 'event_button_click',
   category: 'Events',
   label: 'On Button Click',
@@ -7,14 +7,15 @@ export default {
   gatewayEvent: 'INTERACTION_CREATE',
   gatewayInteractionType: 3,
   gatewayComponentTypes: [
-    2
+    2,
+    26
   ],
   defaultData: {
     custom_id: ''
   },
   inputs: [],
   outputs: [
-    { id: 'exec', label: 'Exec', type: 'exec', description: "Runs when a message component button is pressed."},
+    { id: 'exec', label: 'Exec', type: 'exec', description: "Runs when a message button or menu action item is pressed."},
     { id: 'message', label: 'Source Message Object', type: 'object', eventPath: 'message', description: "The message containing the submitted component."},
     { id: 'message_id', label: 'Message ID', type: 'string', eventPath: 'message.id', description: "ID of the message tied to this event."},
     { id: 'custom_id', label: 'Custom ID', type: 'string', description: "Custom ID of the submitted component."},
