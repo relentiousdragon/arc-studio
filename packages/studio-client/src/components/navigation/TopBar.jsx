@@ -139,7 +139,7 @@ export function TopBar({
   return (
     <header className="topbar">
       {!desktopMode && <div className={`brand-lockup ${brandExpanded ? 'is-expanded' : 'is-collapsed'}`}>
-        <div className="brand-mark"><img src="/arc.png" alt="" /></div>
+        <div className="brand-mark"><img src="/arc.png" data-arc-theme-icon alt="" /></div>
         <span className="brand-name">ARC</span>
         <span className="brand-divider" />
         <span className="brand-product">Studio</span>
