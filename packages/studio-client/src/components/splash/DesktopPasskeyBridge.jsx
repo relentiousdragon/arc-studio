@@ -33,7 +33,7 @@ function validCallbackUrl(value, state) {
   }
 }
 
-export function DesktopPasskeyBridge() {
+export function DesktopPasskeyBridge({ appIconPath = '/arc.png' }) {
   const request = useMemo(readBridgeRequest, []);
   const [phase, setPhase] = useState(STATE_PATTERN.test(request.state) ? 'ready' : 'invalid');
   const [message, setMessage] = useState('');
@@ -111,7 +111,7 @@ export function DesktopPasskeyBridge() {
     <div className="auth-backdrop" aria-hidden="true"><span /><span /><span /></div>
     <div className="auth-layout passkey-bridge-layout">
       <section className="auth-intro" aria-label="ARC Studio">
-        <div className="auth-intro-brand"><img src="/arc.png" alt="" /><span>ARC <b>STUDIO</b></span></div>
+        <div className="auth-intro-brand"><img src={appIconPath} alt="" /><span>ARC <b>STUDIO</b></span></div>
         <div className="auth-intro-copy"><h1>One quick check to connect your desktop.</h1></div>
       </section>
       <section className="auth-card passkey-bridge-card" aria-labelledby="passkey-bridge-title">
