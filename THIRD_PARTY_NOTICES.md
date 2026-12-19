@@ -553,7 +553,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ### `mongodb`
 
-Version: `6.22.0`
+Version: `7.10.1`
 
 Selected license: `Apache-2.0`
 
