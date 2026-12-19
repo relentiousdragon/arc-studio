@@ -18,7 +18,7 @@ function withAlpha(color, alpha, context) {
   return rgb ? `rgba(${rgb.join(', ')}, ${alpha})` : `rgba(112, 185, 232, ${alpha})`;
 }
 
-export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true, staticGrid = false }) {
+export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true, staticGrid = false, customShaderSource = '' }) {
   const canvasRef = useRef(null);
   const cardCanvasRef = useRef(null);
 
@@ -722,7 +722,7 @@ export function AuthGridCanvas({ reducedMotion = false, ambientHotspots = true, 
 
   return (
     <>
-      <AuthAuroraCanvas reducedMotion={reducedMotion} />
+      <AuthAuroraCanvas reducedMotion={reducedMotion} customShaderSource={customShaderSource} />
       <canvas
         ref={canvasRef}
         className="auth-grid-canvas"
