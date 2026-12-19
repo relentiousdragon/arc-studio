@@ -1,3 +1,7 @@
+import { DEFAULT_THEME_CURSOR_TRAIL_PROFILE, DEFAULT_THEME_SOUND_PROFILE, THEME_TOKEN_KEYS, validateThemeCursorTrailProfile, validateThemeDocument } from './customTheme.js';
+
+const ACTIVE_THEME_SOUND_PROFILES = new WeakMap();
+
 const DEFAULT_PALETTE = {
   dark: {},
   light: {}
@@ -198,12 +202,64 @@ const CSS_TOKEN_NAMES = {
   shadow: '--shadow', shadowSoft: '--shadow-soft', sidebarShadow: '--sidebar-shadow', gridDot: '--grid-dot'
 };
 
+const DEFAULT_CUSTOM_TOKENS = {
+  dark: {
+    page: '#14171b', chrome: '#191c21', chromeRaised: '#20242a', panel: '#1c2025', panelRaised: '#252a31', panelHover: '#2b3139', field: '#15181c', canvas: '#101316',
+    line: '#30353d', lineSoft: '#282d34', lineStrong: '#424954', text: '#e8ebef', textSecondary: '#b1b7c0', muted: '#7e8793', faint: '#606974',
+    accent: '#70b9e8', accentStrong: '#4699ce', accentSoft: 'rgba(91, 177, 229, .17)', accentSecondary: '#78d6cc', accentSecondarySoft: 'rgba(120, 214, 204, .15)', accentContrast: '#101820', focusRing: 'rgba(112, 185, 232, .52)',
+    wireExec: '#ffffff', success: '#72c7a0', warning: '#dfb469', danger: '#e18484', editorBg: '#111318', editorText: '#d7dae0', editorGutterText: '#657080', editorDivider: 'rgba(255, 255, 255, .08)', editorCaret: '#f1f3f5', editorSelection: 'rgba(90, 145, 205, .32)',
+    splashAmbiencePrimary: '#70b9e8', splashAmbienceSecondary: '#78d6cc', gridDot: 'rgba(151, 163, 179, .52)'
+  },
+  light: {
+    page: '#e9ebee', chrome: '#f5f6f7', chromeRaised: '#ffffff', panel: '#ffffff', panelRaised: '#f5f6f8', panelHover: '#eceff3', field: '#f2f4f6', canvas: '#f2f3f4',
+    line: '#d9dde2', lineSoft: '#e5e8ec', lineStrong: '#c4cbd3', text: '#22272e', textSecondary: '#515a65', muted: '#747e8a', faint: '#9099a4',
+    accent: '#367fb4', accentStrong: '#28689b', accentSoft: 'rgba(54, 127, 180, .13)', accentSecondary: '#4d8f99', accentSecondarySoft: 'rgba(77, 143, 153, .12)', accentContrast: '#ffffff', focusRing: 'rgba(54, 127, 180, .42)',
+    wireExec: '#596a86', success: '#318866', warning: '#a67427', danger: '#bb4d53', editorBg: '#f6f8fa', editorText: '#1f2328', editorGutterText: '#8c959f', editorDivider: 'rgba(0, 0, 0, .08)', editorCaret: '#1f2328', editorSelection: 'rgba(9, 105, 218, .18)',
+    splashAmbiencePrimary: '#367fb4', splashAmbienceSecondary: '#4d8f99', gridDot: 'rgba(91, 104, 119, .52)'
+  }
+};
+
+const CUSTOM_TOKEN_NAMES = {
+  buttonPrimaryBackground: '--button-primary-background',
+  buttonPrimaryHover: '--button-primary-hover',
+  buttonPrimaryForeground: '--button-primary-foreground',
+  buttonSecondaryBackground: '--button-secondary-background',
+  buttonSecondaryForeground: '--button-secondary-foreground',
+  buttonTertiaryForeground: '--button-tertiary-foreground',
+  borderPrimary: '--line',
+  borderSecondary: '--line-soft',
+  borderTertiary: '--line-strong',
+  pinAttachment: '--theme-pin-attachment',
+  pinVariable: '--theme-pin-variable',
+  pinString: '--theme-pin-string',
+  pinNumber: '--theme-pin-number',
+  pinBoolean: '--theme-pin-boolean',
+  pinObject: '--theme-pin-object',
+  pinArray: '--theme-pin-array',
+  pinEmbed: '--theme-pin-embed'
+};
+
+const PIN_TYPE_PALETTES = {
+  default: { dark: ['#e8a34a', '#22c55e', '#c084fc', '#38bdf8', '#f87171', '#fbbf24', '#fb923c', '#f472b6'], light: ['#a45b08', '#16803c', '#7e22ce', '#087eae', '#c53535', '#a06a00', '#c45a12', '#b52d7c'] },
+  cappuccino: { dark: ['#e6ad67', '#9dcc9d', '#c6a0e8', '#80c5df', '#e58a83', '#e9c477', '#e69b68', '#d995bd'], light: ['#985b17', '#34724a', '#76509a', '#276b82', '#a8443d', '#8d671c', '#a85928', '#92436e'] },
+  crimson: { dark: ['#f0b45e', '#8fcea0', '#d0a3ff', '#79d5ef', '#ff8d9c', '#edc979', '#f39a65', '#f28fc6'], light: ['#96600d', '#267344', '#7943a4', '#176f92', '#b32e46', '#8b6913', '#b04f1b', '#a52f70'] },
+  'neon-chiral': { dark: ['#f0b85f', '#70df9e', '#c49aff', '#5ce3f3', '#ff87a1', '#f1d36e', '#ff9d63', '#f28bd1'], light: ['#94600c', '#18764a', '#7041a6', '#087d91', '#b52f50', '#806710', '#aa4e17', '#a02e78'] },
+  midnight: { dark: ['#f0bc67', '#78d9a9', '#b9a0ff', '#65d5e8', '#ff8992', '#ebca79', '#f29b68', '#ed91c8'], light: ['#916014', '#24734d', '#6748ae', '#126f86', '#b33b4b', '#816718', '#a65323', '#9c3972'] },
+  sunset: { dark: ['#f2c16c', '#8bd1a0', '#d0a1e8', '#75c7e5', '#f1819a', '#f0d06e', '#ff9a68', '#ef8fc8'], light: ['#966114', '#2b7449', '#80509a', '#286e8a', '#ac3d53', '#8b7015', '#ad4f1d', '#9a3d73'] },
+  retro: { dark: ['#e3bd68', '#a7d382', '#b3a3e5', '#83c6dd', '#e9897c', '#e7d277', '#efa067', '#d894b9'], light: ['#83600e', '#49712e', '#69529f', '#286e84', '#a64336', '#77620e', '#a64e19', '#913b6b'] },
+  monotone: { dark: ['#d9b878', '#a6c9ac', '#c0add8', '#98c3d0', '#d39b9b', '#d1c28c', '#d1a589', '#d0a4bd'], light: ['#806332', '#4e7056', '#6e5b88', '#4c6e7b', '#895555', '#76683a', '#805a41', '#81536d'] },
+  kawaii: { dark: ['#f2c16f', '#82d4b8', '#d1a2ff', '#77d7ed', '#ff8fa9', '#eed17b', '#ff9d68', '#ff91ce'], light: ['#93600f', '#26765a', '#7a42a6', '#176f8a', '#b53359', '#836515', '#a64c1c', '#a82c71'] }
+};
+
+const PIN_TYPE_NAMES = ['attachment', 'variable', 'string', 'number', 'boolean', 'object', 'array', 'embed'];
+
 export const THEME_PRESETS = Object.freeze([
   { id: 'default', label: 'Default', description: 'ARC’s standard interface with the release channel accent.', swatches: ['#14171b', '#20242a', '#70b9e8'], lightSwatches: ['#f1f3f5', '#ffffff', '#367fb4'] },
   ...Object.entries(PALETTES).map(([id, palette]) => ({ id, label: palette.label, description: palette.description, swatches: palette.swatches, lightSwatches: palette.lightSwatches || [palette.light.page, palette.light.panel, palette.light.accent] }))
 ]);
 
 const PRESET_IDS = new Set(THEME_PRESETS.map((preset) => preset.id));
+const THEME_ICON_DOCUMENTS = new WeakMap();
 const FONT_PROFILES = {
   cappuccino: { primary: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', secondary: 'Georgia, "Times New Roman", serif', tertiary: 'ui-monospace, "SFMono-Regular", Consolas, monospace' },
   crimson: { primary: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', secondary: 'system-ui, sans-serif', tertiary: 'ui-monospace, "SFMono-Regular", Consolas, monospace' },
@@ -214,17 +270,72 @@ const FONT_PROFILES = {
   monotone: { primary: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', secondary: 'system-ui, sans-serif', tertiary: 'ui-monospace, "SFMono-Regular", Consolas, monospace' },
   kawaii: { primary: '"M PLUS Rounded 1c", system-ui, sans-serif', secondary: '"M PLUS Rounded 1c", system-ui, sans-serif', tertiary: 'ui-monospace, "SFMono-Regular", Consolas, monospace' }
 };
+
+const SURFACE_OVERRIDE_PROPERTIES = {
+  borderPrimary: '--line',
+  borderSecondary: '--line-soft',
+  borderTertiary: '--line-strong'
+};
+//
+function applyThemeSurfaceOverrides(document, customTheme) {
+  if (!document?.querySelectorAll) return;
+  for (const element of document.querySelectorAll('[data-theme-scope]')) {
+    const overrides = customTheme?.overrides?.[element.dataset.themeScope] || {};
+    for (const [key, property] of Object.entries(SURFACE_OVERRIDE_PROPERTIES)) {
+      if (typeof overrides[key] === 'string') element.style.setProperty(property, overrides[key]);
+      else element.style.removeProperty(property);
+    }
+    if (typeof overrides.borderPrimary === 'string') element.style.setProperty('--theme-surface-border', overrides.borderPrimary);
+    else element.style.removeProperty('--theme-surface-border');
+    if (Number.isFinite(overrides.radius)) element.style.setProperty('--radius', `${overrides.radius}px`);
+    else element.style.removeProperty('--radius');
+  }
+}
+
+function updateDocumentThemeIcons(document, iconPath, customTheme) {
+  if (!document?.documentElement) return;
+  let state = THEME_ICON_DOCUMENTS.get(document);
+  if (!state) {
+    state = { iconPath, customTheme, observer: null };
+    if (typeof MutationObserver === 'function') {
+      state.observer = new MutationObserver(() => {
+        for (const image of document.querySelectorAll('img[data-arc-theme-icon]')) {
+          if (image.getAttribute('src') !== state.iconPath) image.setAttribute('src', state.iconPath);
+        }
+        applyThemeSurfaceOverrides(document, state.customTheme);
+      });
+      state.observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-theme-scope'] });
+    }
+    THEME_ICON_DOCUMENTS.set(document, state);
+  }
+  state.iconPath = iconPath;
+  state.customTheme = customTheme;
+  for (const image of document.querySelectorAll('img[data-arc-theme-icon]')) {
+    if (image.getAttribute('src') !== iconPath) image.setAttribute('src', iconPath);
+  }
+  applyThemeSurfaceOverrides(document, customTheme);
+}
 const SPLASH_SHADER_PROFILES = {
   default: { darkStyle: 0, darkStrength: 0, lightStyle: 0, lightStrength: 0 },
+  custom: { darkStyle: 0, darkStrength: 1, lightStyle: 0, lightStrength: 1 },
   cappuccino: { darkStyle: 0, darkStrength: 0.94, lightStyle: 0, lightStrength: 0 },
-  crimson: { darkStyle: 1, darkStrength: 0.94, lightStyle: 1, lightStrength: 0 },
+  crimson: { darkStyle: 1, darkStrength: 0.94, lightStyle: 1, lightStrength: 0.62 },
   'neon-chiral': { darkStyle: 2, darkStrength: 0.94, lightStyle: 2, lightStrength: 0 },
   midnight: { darkStyle: 3, darkStrength: 0.88, lightStyle: 3, lightStrength: 0 },
   sunset: { darkStyle: 4, darkStrength: 0.94, lightStyle: 4, lightStrength: 0 },
   retro: { darkStyle: 5, darkStrength: 1, lightStyle: 5, lightStrength: 0.34 },
-  monotone: { darkStyle: 6, darkStrength: 0.92, lightStyle: 6, lightStrength: 0.34 },
-  kawaii: { darkStyle: 7, darkStrength: 0.94, lightStyle: 7, lightStrength: 0.34 }
+  monotone: { darkStyle: 6, darkStrength: 0.92, lightStyle: 6, lightStrength: 0.6 },
+  kawaii: { darkStyle: 7, darkStrength: 0.94, lightStyle: 7, lightStrength: 0.76 }
 };
+
+export function getSplashShaderSettings(profile, appearance) {
+  const shader = SPLASH_SHADER_PROFILES[profile] || SPLASH_SHADER_PROFILES.default;
+  const light = appearance === 'light';
+  return {
+    style: light ? shader.lightStyle : shader.darkStyle,
+    strength: light ? shader.lightStrength : shader.darkStrength
+  };
+}
 
 const THEME_SOUND_PROFILES = Object.freeze({
   default: { wave: 'triangle', clickWave: 'triangle', pitch: 1, duration: 1, volume: 1, brightness: 1, harmonic: 0.14, interval: 1 },
@@ -251,31 +362,183 @@ const THEME_VISUAL_EFFECT_PROFILES = Object.freeze({
     })
   })
 });
+const CUSTOM_THEME_CURSOR_TRAIL_BASE = Object.freeze({ id: 'custom-sparkles', label: 'Cursor trail' });
 //
 export function normalizeThemePreset(value) {
   return PRESET_IDS.has(value) ? value : 'default';
 }
 
-export function applyThemePreset(element, preset, mode, releaseChannel = 'stable') {
-  if (!element) return;
+const APP_ICON_CHOICES = new Set(['auto', ...PRESET_IDS]);
+
+export function normalizeAppIconChoice(value) {
+  if (value === 'default') return 'auto';
+  return APP_ICON_CHOICES.has(value) ? value : 'auto';
+}
+
+export function getAppIconAssetKey(preset, iconChoice = 'auto', releaseChannel = 'stable') {
+  const choice = normalizeAppIconChoice(iconChoice);
+  const selectedPreset = choice === 'auto' ? normalizeThemePreset(preset) : choice;
+  if (selectedPreset !== 'default') return selectedPreset;
+  return releaseChannel === 'nightly' ? 'nightly' : 'default';
+}
+
+export function getAppIconPath(preset, iconChoice = 'auto', releaseChannel = 'stable', size = 128) {
+  return `/theme-icons/${getAppIconAssetKey(preset, iconChoice, releaseChannel)}-${size}.png`;
+}
+
+export function getThemeIconPath(preset, iconChoice = 'auto', releaseChannel = 'stable', size = 128, customTheme = null) {
+  if (customTheme?.format === 'arc-theme') {
+    if (typeof customTheme.icon?.data === 'string') return `data:image/png;base64,${customTheme.icon.data}`;
+    return getAppIconPath('default', 'auto', releaseChannel, size);
+  }
+  return getAppIconPath(preset, iconChoice, releaseChannel, size);
+}
+
+export function createCustomThemeFromPreset(preset, name = 'Custom theme') {
   const id = normalizeThemePreset(preset);
+  const palette = PALETTES[id];
+  const tokens = {};
+  for (const appearance of ['dark', 'light']) {
+    const source = palette?.[appearance] || {};
+    const pinColors = PIN_TYPE_PALETTES[id]?.[appearance] || PIN_TYPE_PALETTES.default[appearance];
+    tokens[appearance] = Object.fromEntries(THEME_TOKEN_KEYS.map((key) => {
+      const pinIndex = PIN_TYPE_NAMES.indexOf(key.replace(/^pin/, '').toLowerCase());
+      const sourceKey = key === 'buttonPrimaryBackground' ? 'accentStrong'
+        : key === 'buttonPrimaryHover' ? 'accent'
+        : key === 'buttonPrimaryForeground' ? 'accentContrast'
+        : key === 'buttonSecondaryBackground' ? 'panelRaised'
+        : key === 'buttonSecondaryForeground' ? 'textSecondary'
+        : key === 'buttonTertiaryForeground' ? 'muted'
+        : key === 'borderPrimary' ? 'line'
+        : key === 'borderSecondary' ? 'lineSoft'
+        : key === 'borderTertiary' ? 'lineStrong'
+        : key;
+      let value;
+      if (pinIndex >= 0) {
+        const pinColor = pinColors[pinIndex];
+        value = pinColor.startsWith('#') ? pinColor : `#${pinColor}`;
+      } else if (key === 'gridDot') {
+        value = DEFAULT_CUSTOM_TOKENS[appearance].gridDot;
+      } else {
+        value = source[sourceKey] || DEFAULT_CUSTOM_TOKENS[appearance][sourceKey];
+      }
+      return [key, value];
+    }));
+  }
+  const splashProfile = id === 'default' ? 'none' : Object.hasOwn(SPLASH_SHADER_PROFILES, id) ? id : 'none';
+  return validateThemeDocument({
+    format: 'arc-theme', version: 1, name, tokens, fonts: null, fontProfile: id, icon: null,
+    splash: { profile: splashProfile, strength: 1, source: '' },
+    effects: { surfaceRadius: 8, shadowStrength: 1, cursorTrail: id === 'kawaii' },
+    sounds: { ...getThemeSoundProfile(id) },
+    credit: { text: '', linkEnabled: false, url: '' }
+  });
+}
+
+function applyCustomTokens(element, tokens = {}) {
+  const legacyBorderRoles = { line: 'borderPrimary', lineSoft: 'borderSecondary', lineStrong: 'borderTertiary' };
+  for (const [key, value] of Object.entries(tokens)) {
+    if (Object.hasOwn(legacyBorderRoles, key)) continue;
+    const cssName = CUSTOM_TOKEN_NAMES[key] || CSS_TOKEN_NAMES[key];
+    if (cssName && typeof value === 'string') element.style.setProperty(cssName, value);
+  }
+  for (const [legacyKey, roleKey] of Object.entries(legacyBorderRoles)) {
+    if (typeof tokens[roleKey] === 'string' || typeof tokens[legacyKey] !== 'string') continue;
+    const cssName = CSS_TOKEN_NAMES[legacyKey];
+    element.style.setProperty(cssName, tokens[legacyKey]);
+  }
+  element.style.setProperty('--text-primary', 'var(--text)');
+  element.style.setProperty('--text-tertiary', 'var(--muted)');
+  element.style.setProperty('--text-quaternary', 'var(--faint)');
+  if (typeof tokens.borderPrimary === 'string') element.style.setProperty('--theme-surface-border', tokens.borderPrimary);
+}
+
+function clearCustomThemeTokens(element) {
+  for (const property of Object.values(CUSTOM_TOKEN_NAMES)) element.style.removeProperty(property);
+  for (const property of ['--theme-surface-border', '--text-primary', '--text-tertiary', '--text-quaternary']) {
+    element.style.removeProperty(property);
+  }
+}
+
+function applyCustomFont(element, font) {
+  if (!font?.data || !font?.mimeType || typeof FontFace !== 'function') {
+    delete element.dataset.arcCustomFontKey;
+    return;
+  }
+  const key = `${font.mimeType}:${font.data}`;
+  if (element.dataset.arcCustomFontKey !== key) {
+    const face = new FontFace('ARC Custom Theme', `url(data:${font.mimeType};base64,${font.data})`);
+    face.load().then((loaded) => element.ownerDocument.fonts.add(loaded)).catch(() => {});
+    element.dataset.arcCustomFontKey = key;
+  }
+  element.style.setProperty('--font-primary', '"ARC Custom Theme", system-ui, sans-serif');
+  element.style.setProperty('--font-secondary', '"ARC Custom Theme", system-ui, sans-serif');
+}
+
+export function applyThemePreset(element, preset, mode, releaseChannel = 'stable', appIconChoice = 'auto', customTheme = null, highContrast = false) {
+  if (!element) return;
+  const customActive = Boolean(customTheme?.format === 'arc-theme' && customTheme?.version === 1);
+  ACTIVE_THEME_SOUND_PROFILES.set(element, customActive
+    ? customTheme.sounds || THEME_SOUND_PROFILES[normalizeThemePreset(customTheme.fontProfile)] || THEME_SOUND_PROFILES.default
+    : null);
+  const id = customActive ? 'default' : normalizeThemePreset(preset);
+  const iconPath = getThemeIconPath(id, appIconChoice, releaseChannel, 32, customActive ? customTheme : null);
+  const appIcon = getThemeIconPath(id, appIconChoice, releaseChannel, 128, customActive ? customTheme : null);
+  const touchIcon = getThemeIconPath(id, appIconChoice, releaseChannel, 180, customActive ? customTheme : null);
+  const document = element.ownerDocument;
+  const favicon = document?.querySelector('link[rel~="icon"]');
+  if (favicon) favicon.href = iconPath;
+  const touchIconLink = document?.querySelector('link[rel="apple-touch-icon"]');
+  if (touchIconLink) touchIconLink.href = touchIcon;
+  updateDocumentThemeIcons(document, appIcon, customActive ? customTheme : null);
   const appearance = mode === 'light' ? 'light' : 'dark';
-  element.dataset.colorTheme = id;
+  element.dataset.colorTheme = customActive ? 'custom' : id;
+  if (customActive) element.dataset.themeName = customTheme.name;
+  else delete element.dataset.themeName;
   element.dataset.theme = appearance;
+  element.dataset.highContrast = highContrast && !customActive ? 'true' : 'false';
   element.style.colorScheme = appearance;
+  clearCustomThemeTokens(element);
   const palette = PALETTES[id]?.[appearance] || DEFAULT_PALETTE[appearance];
   for (const [key, cssName] of Object.entries(CSS_TOKEN_NAMES)) {
     const value = palette[key];
     if (value) element.style.setProperty(cssName, value);
     else element.style.removeProperty(cssName);
   }
-  const fonts = FONT_PROFILES[id];
+  const pinColors = PIN_TYPE_PALETTES[id]?.[appearance] || PIN_TYPE_PALETTES.default[appearance];
+  PIN_TYPE_NAMES.forEach((name, index) => element.style.setProperty(`--theme-pin-${name}`, pinColors[index]));
+  const fonts = FONT_PROFILES[customActive ? customTheme.fontProfile : id];
   element.style.setProperty('--font-primary', fonts?.primary || 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif');
   element.style.setProperty('--font-secondary', fonts?.secondary || 'system-ui, sans-serif');
   element.style.setProperty('--font-tertiary', fonts?.tertiary || 'ui-monospace, "SFMono-Regular", Consolas, monospace');
-  const shader = SPLASH_SHADER_PROFILES[id] || SPLASH_SHADER_PROFILES.default;
-  element.style.setProperty('--splash-shader-style', String(appearance === 'light' ? shader.lightStyle : shader.darkStyle));
-  element.style.setProperty('--splash-shader-strength', String(appearance === 'light' ? shader.lightStrength : shader.darkStrength));
+  if (customActive) {
+    applyCustomTokens(element, customTheme.tokens?.[appearance]);
+    applyCustomFont(element, customTheme.fonts);
+    element.style.setProperty('--radius', `${customTheme.effects.surfaceRadius}px`);
+    element.style.setProperty('--theme-surface-radius', `${customTheme.effects.surfaceRadius}px`);
+    const shadowStrength = customTheme.effects.shadowStrength;
+    const shadowColor = appearance === 'light' ? '35, 43, 53' : '0, 0, 0';
+    const shadowOpacity = appearance === 'light' ? [0.16, 0.09, 0.14] : [0.38, 0.2, 0.26];
+    element.style.setProperty('--shadow', `0 18px 56px rgba(${shadowColor}, ${shadowOpacity[0] * shadowStrength})`);
+    element.style.setProperty('--shadow-soft', `0 5px 18px rgba(${shadowColor}, ${shadowOpacity[1] * shadowStrength})`);
+    element.style.setProperty('--sidebar-shadow', `14px 0 32px rgba(${shadowColor}, ${shadowOpacity[2] * shadowStrength})`);
+  } else {
+    delete element.dataset.arcCustomFontKey;
+    element.style.removeProperty('--radius');
+    element.style.removeProperty('--theme-surface-radius');
+    element.style.removeProperty('--shadow');
+    element.style.removeProperty('--shadow-soft');
+    element.style.removeProperty('--sidebar-shadow');
+  }
+  const splashProfile = customActive ? customTheme.splash?.profile : id;
+  const splashShader = getSplashShaderSettings(splashProfile, appearance);
+  const customShaderConfigured = customTheme?.splash?.profile === 'custom' && Boolean(customTheme?.splash?.source);
+  const configuredStrength = customActive ? Number(customTheme.splash?.strength) : 1;
+  const validStrength = Number.isFinite(configuredStrength) ? Math.max(0, Math.min(1, configuredStrength)) : 0;
+  const profileEnabled = splashProfile !== 'none' && (splashProfile !== 'custom' || customShaderConfigured);
+  const shaderStrength = highContrast || !profileEnabled ? 0 : splashShader.strength * validStrength;
+  element.style.setProperty('--splash-shader-style', String(splashShader.style));
+  element.style.setProperty('--splash-shader-strength', String(shaderStrength));
   if (id !== 'default') {
     element.style.setProperty('--editor-inner-shadow', appearance === 'light' ? 'inset 0 1px 3px rgba(28, 39, 53, .07)' : 'inset 0 1px 3px rgba(0, 0, 0, .24)');
     element.style.setProperty('--auth-card-shadow', appearance === 'light'
@@ -304,10 +567,28 @@ export function applyThemePreset(element, preset, mode, releaseChannel = 'stable
   }
 }
 
-export function getThemeSoundProfile(preset) {
+export function getThemeSoundProfile(preset, customTheme = null, themeElement = null) {
+  if (customTheme?.format === 'arc-theme') {
+    if (customTheme.sounds) return customTheme.sounds;
+    return THEME_SOUND_PROFILES[normalizeThemePreset(customTheme.fontProfile)] || THEME_SOUND_PROFILES.default;
+  }
+  const activeProfile = themeElement ? ACTIVE_THEME_SOUND_PROFILES.get(themeElement) : null;
+  if (activeProfile) return activeProfile;
+  if (preset === 'custom') return { ...DEFAULT_THEME_SOUND_PROFILE };
   return THEME_SOUND_PROFILES[normalizeThemePreset(preset)] || THEME_SOUND_PROFILES.default;
 }
 
-export function getThemeVisualEffects(preset) {
+export function getThemeVisualEffects(preset, customTheme = null) {
+  if (customTheme?.format === 'arc-theme') {
+    if (customTheme.effects?.cursorTrail !== true) return null;
+    const profile = validateThemeCursorTrailProfile(customTheme.effects.cursorTrailProfile || DEFAULT_THEME_CURSOR_TRAIL_PROFILE);
+    return {
+      cursorTrail: {
+        ...CUSTOM_THEME_CURSOR_TRAIL_BASE,
+        ...profile,
+        colorTokens: profile.colorTokens.map((token) => `--${token.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`)
+      }
+    };
+  }
   return THEME_VISUAL_EFFECT_PROFILES[normalizeThemePreset(preset)] || null;
 }
