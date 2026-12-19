@@ -373,6 +373,7 @@ export function EmbedStudioView({
   pendingImportFile = null,
   onPendingImportFileHandled,
   onImportResolved,
+  onOpenImportedAsset,
   onViewStateChange,
   isContentWired = false,
   isEmbedWired = false,
@@ -539,7 +540,7 @@ export function EmbedStudioView({
       window.__arc?.events?.emit?.('toast:notify', { title: 'Asset export failed', message: error.message || 'Could not package this asset.', type: 'error' });
     }
   };
-  const importAsset = async (file) => {
+  const importAsset = async (file, routeToNewTab = false) => {
     try {
       if (!String(file.name || '').toLowerCase().endsWith('.asset.arc')) throw new Error('Choose an ARC asset file ending in .asset.arc.');
       if (file.size > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error('This asset exceeds the 140 MiB import limit.');
@@ -547,6 +548,7 @@ export function EmbedStudioView({
       if (asset?.format !== 'arc-message-asset' || asset.version !== 1) throw new Error('This is not a supported ARC message asset.');
       if (asset.attachments !== undefined && !Array.isArray(asset.attachments)) throw new Error('This asset has an invalid attachment list.');
       if ((asset.attachments || []).length > 10) throw new Error('This asset contains more than 10 uploaded files.');
+      if (routeToNewTab && onOpenImportedAsset?.(file, asset.componentsV2Enabled === true ? 'components-v2' : 'embed')) return;
       setPendingAssetImport({ file, asset, summary: getAssetImportSummary(file, asset, 'message') });
     } catch (error) {
       window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not read this asset.', type: 'error' });
@@ -741,7 +743,7 @@ export function EmbedStudioView({
     event.preventDefault();
     event.stopPropagation();
     const file = Array.from(event.dataTransfer.files || []).find((item) => String(item.name || '').toLowerCase().endsWith('.asset.arc'));
-    if (file) importAsset(file);
+    if (file) importAsset(file, true);
     else window.__arc?.events?.emit?.('toast:notify', { title: 'Unsupported asset', message: 'Drop a supported .asset.arc file into the studio.', type: 'error' });
   };
   useEffect(() => {
@@ -2258,7 +2260,7 @@ export function EmbedStudioView({
           </div>}
 
           <div className="embed-studio-actions">
-            <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importAsset(file); event.target.value = ''; }} />
+            <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importAsset(file, true); event.target.value = ''; }} />
             <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Import message asset" onClick={() => assetFileInputRef.current?.click()} title="Import a portable message asset"><Upload size={16} /></button>
             <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Export message asset" onClick={downloadAsset} title="Export this message as a portable asset"><Download size={16} /></button>
             <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Send to Discord webhook" onClick={() => setWebhookModalOpen(true)} title="Send this message to a Discord webhook"><Send size={16} /></button>
