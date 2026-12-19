@@ -339,6 +339,31 @@ describe('Client & RESTClient', () => {
     }
   });
 
+  test('modifies guild settings through the encoded guild route', async () => {
+    const originalFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), init });
+      return new Response(JSON.stringify({ id: 'guild/1', icon: 'icon-hash', banner: 'banner-hash' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    };
+    try {
+      const rest = new RESTClient({ token: 'test-token', apiBase: 'https://discord.test/api/v10' });
+      const updated = await rest.modifyGuild(' guild/1 ', { icon: 'data:image/png;base64,AA==', banner: null }, 'refresh branding');
+      assert.deepEqual(updated, { id: 'guild/1', icon: 'icon-hash', banner: 'banner-hash' });
+      assert.equal(calls[0].url, 'https://discord.test/api/v10/guilds/guild%2F1');
+      assert.equal(calls[0].init.method, 'PATCH');
+      assert.deepEqual(JSON.parse(calls[0].init.body), { icon: 'data:image/png;base64,AA==', banner: null });
+      assert.equal(calls[0].init.headers['X-Audit-Log-Reason'], 'refresh%20branding');
+      assert.throws(() => rest.modifyGuild('', { icon: null }), /server ID is required/i);
+      assert.throws(() => rest.modifyGuild('guild-1', []), /changes must be an object/i);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test('adds actionable guidance to permission errors and preserves the raw response', async () => {
     const originalFetch = globalThis.fetch;
     const rawError = { message: 'Missing Permissions', code: 50013, errors: { permissions: 'denied' } };
