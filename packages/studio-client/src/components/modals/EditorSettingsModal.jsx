@@ -38,6 +38,7 @@ const shortcutActions = [
   ['renameNode', 'Rename selected node'],
   ['reloadStudio', 'Reload ARC Studio'],
   ['toggleConsole', 'Toggle server console'],
+  ['togglePreviewMode', 'Toggle interactive preview'],
   ['addNode', 'Add node'],
   ['arrangeNodes', 'Arrange nodes'],
   ['toggleLibrary', 'Toggle Library'],
