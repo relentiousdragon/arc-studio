@@ -1436,8 +1436,10 @@ wss.on('connection', (ws, request) => {
         if (!roomKey || !ws.arcPresence || projectId !== ws.arcPresence.projectId || graphId !== ws.arcPresence.graphId) return;
         const roomLocks = liveCollaborationStudioLocks.get(roomKey);
         const currentLock = roomLocks?.get(studioId);
+        const validCanvasLock = studioType === 'canvas' && studioId === 'canvas';
+        const validStudioLock = ['embed', 'text', 'arguments', 'popup-modal'].includes(studioType);
         if (typeof studioId !== 'string' || !studioId.length || studioId.length > 240
-          || !['embed', 'text', 'arguments', 'popup-modal'].includes(studioType) || typeof msg.locked !== 'boolean') {
+          || (!validCanvasLock && !validStudioLock) || typeof msg.locked !== 'boolean') {
           reply('STUDIO_LOCK_REJECTED', { projectId, graphId, studioId: typeof studioId === 'string' ? studioId : '', lock: currentLock || null, message: 'This studio lock request is invalid.' });
           return;
         }
@@ -1642,6 +1644,13 @@ wss.on('connection', (ws, request) => {
         const permissions = ws.arcUser?.permissions || [];
         if (!roomKey || !ws.arcPresence || projectId !== ws.arcPresence.projectId || graphId !== ws.arcPresence.graphId) return;
         if (!permissions.includes('*') && !permissions.includes('graphs:write')) return;
+        const canvasLock = liveCollaborationStudioLocks.get(roomKey)?.get('canvas');
+        if (canvasLock?.locked) {
+          ws.send(JSON.stringify({ type: 'GRAPH_NODE_MOVE_REJECTED', payload: {
+            projectId, graphId, nodeId: '', message: `${canvasLock.username || 'A collaborator'} locked canvas editing for everyone.`
+          } }));
+          return;
+        }
         const now = Date.now();
         if (!ws.arcNodeMoveRate || now - ws.arcNodeMoveRate.windowAt >= 1000) ws.arcNodeMoveRate = { windowAt: now, count: 0 };
         if (++ws.arcNodeMoveRate.count > 40) return;
@@ -1709,6 +1718,11 @@ wss.on('connection', (ws, request) => {
         }
         if (!ws.arcPresence || projectId !== ws.arcProjectId || projectId !== ws.arcPresence.projectId || payload.graphId !== ws.arcPresence.graphId) {
           rejectGraphState('Open the graph in this workspace before editing it collaboratively.');
+          return;
+        }
+        const canvasLock = liveCollaborationStudioLocks.get(ws.arcRoomKey)?.get('canvas');
+        if (canvasLock?.locked) {
+          rejectGraphState(`${canvasLock.username || 'A collaborator'} locked canvas editing for everyone.`);
           return;
         }
         if (ws.arcManager?.deletedGraphIds?.has(graphId)) {
