@@ -85,6 +85,54 @@ export interface ComponentData {
   [key: string]: unknown;
 }
 
+export interface ThumbnailData extends ComponentData {
+  type: 11;
+  media: { url: string };
+  description?: string;
+  spoiler?: boolean;
+  size?: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface MenuActionItemData extends ComponentData {
+  type: 26;
+  style: 1 | 2 | 3;
+  label: string;
+  description?: string;
+  custom_id?: string;
+  url?: string;
+  emoji?: EmojiInput;
+  disabled?: boolean;
+}
+
+export interface OverflowMenuGroupData {
+  label?: string;
+  components: Array<MenuActionItemData | MenuActionItemBuilder>;
+}
+
+export interface OverflowMenuData extends ComponentData {
+  type: 25;
+  groups: OverflowMenuGroupData[];
+}
+
+export interface CollapsibleItemData {
+  label: string;
+  description?: string;
+  expanded?: boolean;
+  components: Array<ComponentData | { toJSON(): ComponentData }>;
+}
+
+export interface CollapsibleData extends ComponentData {
+  type: 24;
+  items: Array<CollapsibleItemData | CollapsibleItemBuilder>;
+}
+
+export interface ColorPickerData extends ComponentData {
+  type: 28;
+  custom_id: string;
+  required?: boolean;
+  default?: number;
+}
+
 export interface DiscordMember {
   user?: DiscordUser;
   nick?: string | null;
@@ -138,6 +186,7 @@ export interface GatewayInteractionData {
   resolved?: Record<string, unknown>;
   custom_id?: string;
   component_type?: number;
+  value?: string | number | boolean | null;
   values?: string[];
   target_id?: Snowflake;
   [key: string]: unknown;
@@ -442,9 +491,21 @@ export interface ClientOptions {
   capabilities?: number;
 }
 
+export interface GatewayBotInfo {
+  url: string;
+  shards: number;
+  session_start_limit: {
+    total: number;
+    remaining: number;
+    reset_after: number;
+    max_concurrency: number;
+  };
+}
+
 export interface ClientEvents {
   status: [status: ShardStatusValue];
   heartbeatLatency: [latencyMs: number];
+  gatewayInfo: [gatewayInfo: GatewayBotInfo];
   gatewayDiagnostics: [diagnostics: GatewayDiagnostics];
   gatewayDispatch: [eventName: GatewayEventName, payload: GatewayDispatchPayloadMap[GatewayEventName]];
   debug: [message: string];
@@ -497,6 +558,7 @@ export class Client {
   ws: GatewayShard | null;
   user: DiscordUser | null;
   readyAt: Date | null;
+  gatewayInfo: GatewayBotInfo | null;
   presence: GatewayPresence;
   login(token?: string): Promise<this>;
   disposeGateway(): void;
@@ -555,6 +617,8 @@ export interface GatewayShardOptions {
   capabilities?: number;
   shardId?: number;
   totalShards?: number;
+  gatewayUrl?: string;
+  maxConcurrency?: number;
 }
 
 export class GatewayShard {
@@ -564,6 +628,8 @@ export class GatewayShard {
   capabilities: number;
   shardId: number;
   totalShards: number;
+  gatewayUrl: string;
+  maxConcurrency: number;
   status: ShardStatusValue;
   connect(): void;
   startHeartbeat(): void;
@@ -785,6 +851,46 @@ export interface SelectMenuData extends ComponentData {
   options?: Array<SelectOptionData | SelectOptionBuilder>;
   channel_types?: number[];
 }
+export interface MenuActionItemDataInput {
+  style?: 1 | 2 | 3;
+  label?: string;
+  description?: string;
+  custom_id?: string;
+  url?: string;
+  emoji?: EmojiInput;
+  disabled?: boolean;
+}
+export class MenuActionItemBuilder {
+  constructor(data?: MenuActionItemDataInput);
+  data: MenuActionItemData;
+  setLabel(label: string): this;
+  setDescription(description: string): this;
+  setCustomId(id: string): this;
+  setURL(url: string): this;
+  setStyle(style: 1 | 2 | 3): this;
+  setDisabled(disabled?: boolean): this;
+  setEmoji(emoji: string | EmojiInput): this;
+  toJSON(): MenuActionItemData;
+}
+export class OverflowMenuBuilder {
+  constructor(data?: { groups?: OverflowMenuGroupData[] });
+  addGroup(...groups: Array<OverflowMenuGroupData | OverflowMenuGroupData[]>): this;
+  toJSON(): OverflowMenuData;
+}
+export class CollapsibleItemBuilder {
+  constructor(data?: Partial<CollapsibleItemData>);
+  data: CollapsibleItemData;
+  setLabel(label: string): this;
+  setDescription(description: string): this;
+  setExpanded(expanded?: boolean): this;
+  addComponents(...components: Array<ComponentData | { toJSON(): ComponentData } | Array<ComponentData | { toJSON(): ComponentData }>>): this;
+  toJSON(): CollapsibleItemData;
+}
+export class CollapsibleBuilder {
+  constructor(items?: Array<CollapsibleItemData | CollapsibleItemBuilder>);
+  addItems(...items: Array<CollapsibleItemData | CollapsibleItemBuilder | Array<CollapsibleItemData | CollapsibleItemBuilder>>): this;
+  toJSON(): CollapsibleData;
+}
 export function parseEmoji(emoji: string | EmojiInput | null | undefined): EmojiInput | undefined;
 export class ButtonBuilder {
   constructor(data?: Partial<ButtonData>);
@@ -869,8 +975,10 @@ export const GatewayIntents: Readonly<Record<GatewayIntentName, number>>;
 export const ActivityTypes: Readonly<{ PLAYING: number; STREAMING: number; LISTENING: number; WATCHING: number; CUSTOM: number; COMPETING: number }>;
 export const InteractionTypes: Readonly<{ PING: number; APPLICATION_COMMAND: number; MESSAGE_COMPONENT: number; APPLICATION_COMMAND_AUTOCOMPLETE: number; MODAL_SUBMIT: number }>;
 export const InteractionCallbackTypes: Readonly<{ PONG: number; CHANNEL_MESSAGE_WITH_SOURCE: number; DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE: number; DEFERRED_UPDATE_MESSAGE: number; UPDATE_MESSAGE: number; APPLICATION_COMMAND_AUTOCOMPLETE_RESULT: number; MODAL: number }>;
-export const ComponentTypes: Readonly<{ ACTION_ROW: number; BUTTON: number; STRING_SELECT: number; TEXT_INPUT: number; USER_SELECT: number; ROLE_SELECT: number; MENTIONABLE_SELECT: number; CHANNEL_SELECT: number }>;
+export const MessageFlags: Readonly<{ IS_COMPONENTS_V2: number }>;
+export const ComponentTypes: Readonly<{ ACTION_ROW: number; BUTTON: number; STRING_SELECT: number; TEXT_INPUT: number; USER_SELECT: number; ROLE_SELECT: number; MENTIONABLE_SELECT: number; CHANNEL_SELECT: number; SECTION: number; TEXT_DISPLAY: number; THUMBNAIL: number; MEDIA_GALLERY: number; FILE: number; SEPARATOR: number; CONTAINER: number; COLLAPSIBLE: number; OVERFLOW_MENU: number; MENU_ACTION_ITEM: number; COLOR_PICKER: number }>;
 export const ButtonStyles: Readonly<{ PRIMARY: number; SECONDARY: number; SUCCESS: number; DANGER: number; LINK: number }>;
+export const MenuActionItemStyles: Readonly<{ DEFAULT: number; DANGER: number; LINK: number }>;
 export const CDN: {
   avatar(userId: Snowflake, avatarHash: string | null, format?: string, size?: number): string;
   banner(userId: Snowflake, bannerHash: string | null, format?: string, size?: number): string | null;
