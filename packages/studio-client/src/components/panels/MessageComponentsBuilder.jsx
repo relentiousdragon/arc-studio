@@ -479,7 +479,7 @@ export function MessageComponentsBuilder({
                         role="button"
                         tabIndex={0}
                       >
-                        <span className="component-chip-icon">⌄</span>
+                        <ChevronDown className="component-chip-icon" size={14} aria-hidden="true" />
                         <span className="component-chip-label">
                           {component.placeholder || 'Select Menu'}
                         </span>
