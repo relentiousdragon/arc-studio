@@ -83,7 +83,7 @@ test('catalog host adapter export files are installed and included in bot archiv
       tags: [],
       arcApiVersion: 1,
       minArcStudioVersion: manifest.minArcStudioVersion,
-      commit: 'a'.repeat(40),
+      commit: 'a'.repeat(64),
       path: 'adapters/fixture/arc-plugin.json',
       sha256: createHash('sha256').update(manifestBytes).digest('hex'),
       runtimeSha256,
