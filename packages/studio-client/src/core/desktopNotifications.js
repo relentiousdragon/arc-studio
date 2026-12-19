@@ -1,9 +1,5 @@
 export async function requestDesktopNotificationPermission() {
-  if (!window.__ARC_STUDIO_CONFIG__?.desktop || document.visibilityState !== 'visible') return null;
-  try {
-    const { getCurrentWindow } = await import('@tauri-apps/api/window');
-    if (!(await getCurrentWindow().isFocused())) return null;
-  } catch {}
+  if (!window.__TAURI_INTERNALS__?.invoke) return 'unavailable';
   try {
     const { isPermissionGranted, requestPermission } = await import('@tauri-apps/plugin-notification');
     if (await isPermissionGranted()) return 'granted';
