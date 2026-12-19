@@ -53,7 +53,8 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(clientDirectory, 'index.html'),
-        prompt: resolve(clientDirectory, 'prompt.html')
+        prompt: resolve(clientDirectory, 'prompt.html'),
+        themePreview: resolve(clientDirectory, 'theme-preview.html')
       },
       output: {
         manualChunks(id) {
