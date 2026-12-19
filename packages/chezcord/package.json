@@ -1,6 +1,6 @@
 {
   "name": "chezcord",
-  "version": "0.5.0",
+  "version": "0.5.4",
   "description": "Discord API v10 and Gateway v10 library for Node.js",
   "type": "module",
   "main": "./src/index.js",
