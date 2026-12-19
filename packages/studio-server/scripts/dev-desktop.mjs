@@ -9,7 +9,7 @@ const startServer = () => {
   if (stopping) return;
   server = spawn(process.execPath, ['--watch', 'src/index.js'], {
     cwd: new URL('..', import.meta.url),
-    env: { ...process.env, ARC_DESKTOP_MODE: '1', ARC_DESKTOP_DEV_MODE: '1', ARC_CORS_ORIGINS: origins },
+    env: { ...process.env, ARC_DESKTOP_MODE: '1', ARC_DESKTOP_DEV_MODE: '1', ARC_TRACE_LOGS: 'true', ARC_CORS_ORIGINS: origins },
     stdio: 'inherit'
   });
   server.once('error', (error) => {
