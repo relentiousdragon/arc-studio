@@ -45,7 +45,8 @@ async function resolveImageInputToDataUri(input, resolveFiles) {
     }
   }
   if (typeof resolveFiles === 'function') {
-    const files = await resolveFiles(input);
+    const fileReference = typeof input === 'string' ? [{ id: input.trim() }] : input;
+    const files = await resolveFiles(fileReference);
     const first = Array.isArray(files) ? files[0] : files;
     if (first?.data) {
       if (/^data:image\/[^;]+;base64,/i.test(first.data)) return first.data;
