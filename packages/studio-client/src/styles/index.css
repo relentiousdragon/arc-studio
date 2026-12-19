@@ -22721,15 +22721,15 @@ body.is-resizing-dock .discord-text-studio {
   cursor: auto;
 }
 
-.embed-studio-preview.is-interactive-preview .discord-message-content,
-.embed-studio-preview.is-interactive-preview .embed-preview-author,
-.embed-studio-preview.is-interactive-preview .embed-preview-title,
-.embed-studio-preview.is-interactive-preview .embed-preview-description,
-.embed-studio-preview.is-interactive-preview .embed-preview-field,
-.embed-studio-preview.is-interactive-preview .embed-preview-footer,
-.embed-studio-preview.is-interactive-preview .discord-v2-text,
-.embed-studio-preview.is-interactive-preview .discord-v2-section-copy {
+.embed-studio-preview.is-interactive-preview .preview-selectable-text,
+.embed-studio-preview.is-interactive-preview .preview-selectable-text * {
   cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.embed-studio-preview.is-interactive-preview .preview-selectable-text img {
+  cursor: auto;
 }
 
 .embed-studio-preview.is-interactive-preview button,
