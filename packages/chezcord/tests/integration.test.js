@@ -7,6 +7,7 @@ test('Gateway ready flow and REST recovery work together through the public clie
   const originalFetch = globalThis.fetch;
   const sockets = [];
   let requestCount = 0;
+  let gatewayRequestCount = 0;
 
   class MockWebSocket {
     static OPEN = 1;
@@ -27,7 +28,17 @@ test('Gateway ready flow and REST recovery work together through the public clie
   }
 
   globalThis.WebSocket = MockWebSocket;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('/gateway/bot')) {
+      gatewayRequestCount += 1;
+      return new Response(JSON.stringify({
+        url: 'wss://gateway.discord.gg',
+        shards: 1,
+        session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (!url.pathname.endsWith('/users/123456789012345678')) throw new Error(`Unexpected network request in integration test: ${url.pathname}`);
     requestCount += 1;
     if (requestCount === 1) return new Response(JSON.stringify({ message: 'temporary failure' }), { status: 503, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify({ id: '123456789012345678', username: 'ready' }), { status: 200, headers: { 'content-type': 'application/json', 'x-ratelimit-bucket': 'users-me', 'x-ratelimit-remaining': '2', 'x-ratelimit-reset-after': '1' } });
@@ -47,6 +58,7 @@ test('Gateway ready flow and REST recovery work together through the public clie
     const user = await client.rest.getUser('123456789012345678');
     assert.equal(user.username, 'ready');
     assert.equal(requestCount, 2);
+    assert.equal(gatewayRequestCount, 1);
   } finally {
     client.destroy();
     globalThis.WebSocket = OriginalWebSocket;
