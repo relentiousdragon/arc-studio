@@ -421,6 +421,9 @@ function getShortcutHelpRows({ settings, desktopMode, localDesktopWorkspace, sho
 const studioLockKey = (projectId, graphId, studioId) => JSON.stringify([projectId || '', graphId || '', studioId || '']);
 const studioLockRoomPrefix = (projectId, graphId) => `${JSON.stringify([projectId || '', graphId || '']).slice(0, -1)},`;
 const isStudioLockActive = (locks, projectId, graphId, studioId) => Boolean(studioId && locks[studioLockKey(projectId, graphId, studioId)]?.locked);
+const EMPTY_STUDIO_LOCKS = Object.freeze({});
+const clientEditorLockKey = (projectId, graphId, editorId) => JSON.stringify([projectId || '', graphId || '', editorId || '']);
+const isClientEditorLockActive = (locks, projectId, graphId, editorId) => Boolean(editorId && locks[clientEditorLockKey(projectId, graphId, editorId)]);
 
 function ExportReviewDisclosure({ title, summary, expanded, onToggle, children }) {
   return <section className="export-preflight-disclosure">
@@ -1298,7 +1301,9 @@ export function App() {
   const [collaborators, setCollaborators] = useState([]);
   const [projectCollaboration, setProjectCollaboration] = useState({ projectId: '', graphIds: [], tabsInitialized: false, users: [] });
   const [remoteCollaborationActions, setRemoteCollaborationActions] = useState([]);
-  const [studioLocks, setStudioLocks] = useState({});
+  const [sharedStudioLocks, setStudioLocks] = useState({});
+  const studioLocks = localDesktopWorkspace ? EMPTY_STUDIO_LOCKS : sharedStudioLocks;
+  const previousStudioLocksRef = useRef(studioLocks);
   const [graphChatBubbles, setGraphChatBubbles] = useState([]);
   const [graphChatHistory, setGraphChatHistory] = useState([]);
   const graphChatNotificationTimesRef = useRef(new Map());
@@ -1422,10 +1427,14 @@ export function App() {
   useEffect(() => {
     document.documentElement.style.setProperty('--arc-font-scale', String(Number(fontScale) / 100));
   }, [fontScale]);
-  const [isLocked, setIsLocked] = useState(() => {
-    if (safeMode) return false;
-    try { return readAppStorage('arc_ui_locked') === 'true'; }
-    catch { return false; }
+  const [clientEditorLocks, setClientEditorLocks] = useState(() => {
+    if (safeMode) return {};
+    try {
+      const saved = JSON.parse(readAppStorage('arc_ui_locked_tabs', '{}'));
+      return saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? Object.fromEntries(Object.entries(saved).filter(([, locked]) => locked === true))
+        : {};
+    } catch { return {}; }
   });
   const [isUserMgmtOpen, setIsUserMgmtOpen] = useState(false);
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
@@ -3401,31 +3410,89 @@ export function App() {
     : modalStudioOpenForActiveGraph ? { id: modalStudio.collabId, projectId: modalStudio.projectId, graphId: modalStudio.graphId, type: 'popup-modal', label: modalStudio.name || 'Popup Modal Studio', lockLabel: 'Popup Modal Studio' }
       : embedStudioOpenForActiveGraph ? { id: embedStudio.collabId, projectId: embedStudio.projectId, graphId: embedStudio.graphId, type: 'embed', label: 'Embed Studio', lockLabel: embedStudio.componentsV2Enabled || embedStudio.isComponentsBuilderNode || embedStudio.kind === 'components-v2' ? 'Component Studio' : 'Embed Studio' }
       : slashCommandStudioOpenForActiveGraph ? { id: slashCommandStudio.collabId, projectId: slashCommandStudio.projectId, graphId: slashCommandStudio.graphId, type: 'arguments', label: 'Command arguments', lockLabel: 'Command Studio' } : null;
-  const activeStudioLock = activeCollabStudio
-    ? studioLocks[studioLockKey(activeCollabStudio.projectId, activeCollabStudio.graphId, activeCollabStudio.id)]
+  const activeLockProjectId = activeCollabStudio?.projectId || activeProjectId;
+  const activeLockGraphId = activeCollabStudio?.graphId || activeTabId;
+  const activeClientEditorId = activeCollabStudio?.id || activeStudioTabId || 'canvas';
+  const activeClientLockKey = activeLockGraphId
+    ? clientEditorLockKey(activeLockProjectId, activeLockGraphId, activeClientEditorId)
+    : '';
+  const activeClientLocked = Boolean(activeClientLockKey && clientEditorLocks[activeClientLockKey]);
+  const activeSharedLockTarget = activeCollabStudio || (activeTabId
+    ? { id: 'canvas', projectId: activeProjectId, graphId: activeTabId, type: 'canvas', lockLabel: 'canvas' }
+    : null);
+  const activeSharedLock = activeSharedLockTarget
+    ? studioLocks[studioLockKey(activeSharedLockTarget.projectId, activeSharedLockTarget.graphId, activeSharedLockTarget.id)]
     : null;
-  const handleToggleLock = useCallback(() => {
-    if (safeMode) return;
-    setIsLocked((locked) => {
-      const next = !locked;
-      safeStorageSet('arc_ui_locked', String(next));
+  const activeCanvasClientLocked = isClientEditorLockActive(clientEditorLocks, activeProjectId, activeTabId, 'canvas');
+  const activeCanvasSharedLocked = Boolean(studioLocks[studioLockKey(activeProjectId, activeTabId, 'canvas')]?.locked);
+  const isLocked = activeCanvasClientLocked || activeCanvasSharedLocked;
+  useEffect(() => {
+    if (!localDesktopWorkspace) return;
+    previousStudioLocksRef.current = EMPTY_STUDIO_LOCKS;
+    setStudioLocks((current) => Object.keys(current).length ? {} : current);
+  }, [localDesktopWorkspace]);
+  useEffect(() => {
+    const previousLocks = previousStudioLocksRef.current;
+    previousStudioLocksRef.current = studioLocks;
+    const changedKeys = [...new Set([...Object.keys(previousLocks), ...Object.keys(studioLocks)])]
+      .filter((key) => Boolean(previousLocks[key]?.locked) !== Boolean(studioLocks[key]?.locked));
+    if (!changedKeys.length) return;
+    setClientEditorLocks((current) => {
+      let next = current;
+      for (const key of changedKeys) {
+        let lockTarget;
+        try {
+          lockTarget = JSON.parse(key);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(lockTarget) || lockTarget.length !== 3) continue;
+        const clientKey = clientEditorLockKey(...lockTarget);
+        if (!current[clientKey]) continue;
+        if (next === current) next = { ...current };
+        delete next[clientKey];
+      }
+      if (next !== current) safeStorageSet('arc_ui_locked_tabs', JSON.stringify(next));
       return next;
     });
-  }, [safeMode]);
-  const handleToggleStudioLock = useCallback(() => {
-    if (!activeCollabStudio || !canWriteGraphs) return;
-    const projectId = activeCollabStudio.projectId || activeProjectId;
-    const graphId = activeCollabStudio.graphId || activeTabId;
-    const key = studioLockKey(projectId, graphId, activeCollabStudio.id);
+  }, [studioLocks]);
+  useEffect(() => {
+    if (safeMode || !activeTabId || readAppStorage('arc_ui_locked') !== 'true') return;
+    safeStorageSet('arc_ui_locked', 'false');
+    if (activeCanvasSharedLocked) return;
+    const key = clientEditorLockKey(activeProjectId, activeTabId, 'canvas');
+    setClientEditorLocks((current) => {
+      if (Object.keys(current).length) return current;
+      const next = { ...current, [key]: true };
+      safeStorageSet('arc_ui_locked_tabs', JSON.stringify(next));
+      return next;
+    });
+  }, [activeProjectId, activeCanvasSharedLocked, activeTabId, safeMode]);
+  const handleToggleLock = useCallback(() => {
+    if (safeMode || !activeClientLockKey || activeSharedLock?.locked) return;
+    setClientEditorLocks((current) => {
+      const next = { ...current };
+      if (next[activeClientLockKey]) delete next[activeClientLockKey];
+      else next[activeClientLockKey] = true;
+      safeStorageSet('arc_ui_locked_tabs', JSON.stringify(next));
+      return next;
+    });
+  }, [activeClientLockKey, activeSharedLock?.locked, safeMode]);
+  const handleToggleSharedLock = useCallback(() => {
+    if (localDesktopWorkspace || !activeSharedLockTarget || !canWriteGraphs) return;
+    const { id: studioId, type: studioType } = activeSharedLockTarget;
+    const projectId = activeSharedLockTarget.projectId || activeProjectId;
+    const graphId = activeSharedLockTarget.graphId || activeTabId;
+    const key = studioLockKey(projectId, graphId, studioId);
     const previousLock = studioLocks[key] || null;
     const locked = !previousLock?.locked;
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
-      arcEvents.emit('toast:notify', { title: 'Studio lock unavailable', message: 'Reconnect to the workspace before changing a shared studio lock.', type: 'warning' });
+      arcEvents.emit('toast:notify', { title: 'Shared lock unavailable', message: 'Reconnect to the workspace before changing a shared lock.', type: 'warning' });
       return;
     }
     const nextLock = locked
-      ? { projectId, graphId, studioId: activeCollabStudio.id, studioType: activeCollabStudio.type, locked: true, userId: currentUser?.id || '', username: currentUser?.username || '' }
+      ? { projectId, graphId, studioId, studioType, locked: true, userId: currentUser?.id || '', username: currentUser?.username || '' }
       : null;
     setStudioLocks((current) => {
       const next = { ...current };
@@ -3434,17 +3501,17 @@ export function App() {
       return next;
     });
     try {
-      socket.send(JSON.stringify({ type: 'STUDIO_LOCK_SET', projectId, graphId, studioId: activeCollabStudio.id, studioType: activeCollabStudio.type, locked }));
+      socket.send(JSON.stringify({ type: 'STUDIO_LOCK_SET', projectId, graphId, studioId, studioType, locked }));
     } catch (error) {
       setStudioLocks((current) => {
-      const next = { ...current };
-      if (previousLock) next[key] = previousLock;
-      else delete next[key];
-      return next;
+        const next = { ...current };
+        if (previousLock) next[key] = previousLock;
+        else delete next[key];
+        return next;
       });
-      arcEvents.emit('toast:notify', { title: 'Studio lock failed', message: error.message || 'Could not change the shared studio lock.', type: 'error' });
+      arcEvents.emit('toast:notify', { title: 'Shared lock failed', message: error.message || 'Could not change the shared lock.', type: 'error' });
     }
-  }, [activeCollabStudio, activeProjectId, activeTabId, canWriteGraphs, currentUser?.id, currentUser?.username, studioLocks]);
+  }, [activeSharedLockTarget, activeProjectId, activeTabId, canWriteGraphs, currentUser?.id, currentUser?.username, localDesktopWorkspace, studioLocks]);
   const studioCollaborators = activeCollabStudio ? remoteCollaborationActions.filter((peer) => peer.action?.studioId === activeCollabStudio.id) : [];
   const textStudioCursors = studioCollaborators.filter((peer) => peer.action?.kind === 'studio-cursor' || peer.action?.kind === 'studio-draft').map((peer) => ({ username: peer.username, color: peer.color, caret: peer.action.kind === 'studio-cursor' ? peer.action.caret : peer.action.draft?.caret ?? 0 }));
   useEffect(() => {
@@ -4885,7 +4952,7 @@ export function App() {
               else delete next[key];
               return next;
             });
-            arcEvents.emit('toast:notify', { title: 'Studio lock not changed', message: payload.message || 'The workspace could not change this studio lock.', type: 'warning' });
+            arcEvents.emit('toast:notify', { title: 'Shared lock not changed', message: payload.message || 'The workspace could not change this shared lock.', type: 'warning' });
           } else if (msg.type === 'STUDIO_DRAFT_REJECTED') {
             const payload = msg.payload || {};
             if (payload.projectId === activeProjectIdRef.current && payload.graphId === activeTabIdRef.current) {
@@ -7198,7 +7265,8 @@ export function App() {
 
   const handleUndo = useCallback(() => {
     if (embedStudioOpenForActiveGraph) {
-      if (isStudioLockActive(studioLocks, embedStudio?.projectId, embedStudio?.graphId, embedStudio?.collabId)) return;
+      if (isClientEditorLockActive(clientEditorLocks, embedStudio?.projectId, embedStudio?.graphId, embedStudio?.collabId)
+        || isStudioLockActive(studioLocks, embedStudio?.projectId, embedStudio?.graphId, embedStudio?.collabId)) return;
       const history = embedStudioHistoryRef.current.get(embedStudio?.collabId);
       const previous = history?.past.pop();
       const current = embedStudioRef.current;
@@ -7212,7 +7280,8 @@ export function App() {
       return;
     }
     if (slashCommandStudioOpenForActiveGraph) {
-      if (isStudioLockActive(studioLocks, slashCommandStudio?.projectId, slashCommandStudio?.graphId, slashCommandStudio?.collabId)) return;
+      if (isClientEditorLockActive(clientEditorLocks, slashCommandStudio?.projectId, slashCommandStudio?.graphId, slashCommandStudio?.collabId)
+        || isStudioLockActive(studioLocks, slashCommandStudio?.projectId, slashCommandStudio?.graphId, slashCommandStudio?.collabId)) return;
       const history = slashCommandStudioHistoryRef.current.get(slashCommandStudio?.collabId);
       const previous = history?.past.pop();
       const current = slashCommandStudioRef.current;
@@ -7225,6 +7294,7 @@ export function App() {
       setHistoryRevision((revision) => revision + 1);
       return;
     }
+    if (isLocked) return;
     const history = historyRef.current.get(activeTabId);
     const previous = history?.past.pop();
     if (!history || !previous || !activeGraph) return;
@@ -7232,11 +7302,12 @@ export function App() {
     history.lastAt = 0;
     applyHistorySnapshot(previous, activeTabId);
     setHistoryRevision((revision) => revision + 1);
-  }, [activeGraph, activeTabId, applyHistorySnapshot, embedStudio?.collabId, embedStudio?.graphId, embedStudio?.projectId, embedStudioOpenForActiveGraph, sendCollaborationAction, setEmbedStudio, setSlashCommandStudio, slashCommandStudio?.collabId, slashCommandStudio?.graphId, slashCommandStudio?.projectId, slashCommandStudioOpenForActiveGraph, studioLocks]);
+  }, [activeGraph, activeTabId, applyHistorySnapshot, clientEditorLocks, embedStudio?.collabId, embedStudio?.graphId, embedStudio?.projectId, embedStudioOpenForActiveGraph, isLocked, sendCollaborationAction, setEmbedStudio, setSlashCommandStudio, slashCommandStudio?.collabId, slashCommandStudio?.graphId, slashCommandStudio?.projectId, slashCommandStudioOpenForActiveGraph, studioLocks]);
 
   const handleRedo = useCallback(() => {
     if (embedStudioOpenForActiveGraph) {
-      if (isStudioLockActive(studioLocks, embedStudio?.projectId, embedStudio?.graphId, embedStudio?.collabId)) return;
+      if (isClientEditorLockActive(clientEditorLocks, embedStudio?.projectId, embedStudio?.graphId, embedStudio?.collabId)
+        || isStudioLockActive(studioLocks, embedStudio?.projectId, embedStudio?.graphId, embedStudio?.collabId)) return;
       const history = embedStudioHistoryRef.current.get(embedStudio?.collabId);
       const next = history?.future.pop();
       const current = embedStudioRef.current;
@@ -7250,7 +7321,8 @@ export function App() {
       return;
     }
     if (slashCommandStudioOpenForActiveGraph) {
-      if (isStudioLockActive(studioLocks, slashCommandStudio?.projectId, slashCommandStudio?.graphId, slashCommandStudio?.collabId)) return;
+      if (isClientEditorLockActive(clientEditorLocks, slashCommandStudio?.projectId, slashCommandStudio?.graphId, slashCommandStudio?.collabId)
+        || isStudioLockActive(studioLocks, slashCommandStudio?.projectId, slashCommandStudio?.graphId, slashCommandStudio?.collabId)) return;
       const history = slashCommandStudioHistoryRef.current.get(slashCommandStudio?.collabId);
       const next = history?.future.pop();
       const current = slashCommandStudioRef.current;
@@ -7263,6 +7335,7 @@ export function App() {
       setHistoryRevision((revision) => revision + 1);
       return;
     }
+    if (isLocked) return;
     const history = historyRef.current.get(activeTabId);
     const next = history?.future.pop();
     if (!history || !next || !activeGraph) return;
@@ -7270,7 +7343,7 @@ export function App() {
     history.lastAt = 0;
     applyHistorySnapshot(next, activeTabId);
     setHistoryRevision((revision) => revision + 1);
-  }, [activeGraph, activeTabId, applyHistorySnapshot, embedStudio?.collabId, embedStudio?.graphId, embedStudio?.projectId, embedStudioOpenForActiveGraph, sendCollaborationAction, setEmbedStudio, setSlashCommandStudio, slashCommandStudio?.collabId, slashCommandStudio?.graphId, slashCommandStudio?.projectId, slashCommandStudioOpenForActiveGraph, studioLocks]);
+  }, [activeGraph, activeTabId, applyHistorySnapshot, clientEditorLocks, embedStudio?.collabId, embedStudio?.graphId, embedStudio?.projectId, embedStudioOpenForActiveGraph, isLocked, sendCollaborationAction, setEmbedStudio, setSlashCommandStudio, slashCommandStudio?.collabId, slashCommandStudio?.graphId, slashCommandStudio?.projectId, slashCommandStudioOpenForActiveGraph, studioLocks]);
 
   const handleValidateGraph = useCallback(() => {
     if (!activeGraph) return;
@@ -7626,14 +7699,16 @@ export function App() {
 
   const updateSlashCommandStudioDraft = useCallback((options, isStructural = false) => {
     const current = slashCommandStudioRef.current;
-    if (!current || isStudioLockActive(studioLocks, current.projectId, current.graphId, current.collabId)) return;
+    if (!current || isClientEditorLockActive(clientEditorLocks, current.projectId, current.graphId, current.collabId)
+      || isStudioLockActive(studioLocks, current.projectId, current.graphId, current.collabId)) return;
     recordSlashCommandStudioHistory(current, isStructural);
     sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'arguments', draft: { options } });
     setSlashCommandStudio((prev) => prev?.collabId === current.collabId ? { ...prev, options, sharedDraft: options } : prev);
-  }, [sendCollaborationAction, setSlashCommandStudio, studioLocks]);
+  }, [clientEditorLocks, sendCollaborationAction, setSlashCommandStudio, studioLocks]);
 
   const applySlashCommandStudio = useCallback((options) => {
-    if (!slashCommandStudio || isStudioLockActive(studioLocks, slashCommandStudio.projectId, slashCommandStudio.graphId, slashCommandStudio.collabId)) return;
+    if (!slashCommandStudio || isClientEditorLockActive(clientEditorLocks, slashCommandStudio.projectId, slashCommandStudio.graphId, slashCommandStudio.collabId)
+      || isStudioLockActive(studioLocks, slashCommandStudio.projectId, slashCommandStudio.graphId, slashCommandStudio.collabId)) return;
     const graph = tabs.find((tab) => tab.id === slashCommandStudio.graphId);
     if (!graph || slashCommandStudio.projectId !== activeProjectId) { setSlashCommandStudio(null); return; }
     const nextNodes = (graph.nodes || []).map((node) => node.id === slashCommandStudio.nodeId ? { ...node, data: { ...node.data, options } } : node);
@@ -7641,7 +7716,7 @@ export function App() {
     setTabs((previous) => previous.map((tab) => tab.id === graph.id ? { ...tab, nodes: nextNodes, isDirty: true } : tab));
     if (activeTabId === graph.id) setActiveNodes(nextNodes);
     setSlashCommandStudio(null);
-  }, [activeProjectId, activeTabId, recordHistory, slashCommandStudio, studioLocks, tabs]);
+  }, [activeProjectId, activeTabId, clientEditorLocks, recordHistory, slashCommandStudio, studioLocks, tabs]);
 
   const openModalStudioForNode = useCallback((node) => {
     if (!node?.id || !activeGraph || !activeProjectId) return;
@@ -7661,7 +7736,8 @@ export function App() {
 
   const updateModalStudioDraft = useCallback((modal) => {
     setModalStudio((current) => {
-      if (!current || isStudioLockActive(studioLocks, current.projectId, current.graphId, current.collabId)) return current;
+      if (!current || isClientEditorLockActive(clientEditorLocks, current.projectId, current.graphId, current.collabId)
+        || isStudioLockActive(studioLocks, current.projectId, current.graphId, current.collabId)) return current;
       const next = { ...current, modal, isDirty: true };
       const draft = { name: next.name || '', modal: next.modal || {} };
       if (current.collabId) {
@@ -7669,10 +7745,11 @@ export function App() {
       }
       return next;
     });
-  }, [sendCollaborationAction, studioLocks]);
+  }, [clientEditorLocks, sendCollaborationAction, studioLocks]);
 
   const applyModalStudio = useCallback((modal) => {
-    if (!modalStudio || isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)) return;
+    if (!modalStudio || isClientEditorLockActive(clientEditorLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)
+      || isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)) return;
     const graph = tabs.find((tab) => tab.id === modalStudio.graphId);
     if (!graph || modalStudio.projectId !== activeProjectId) { setModalStudio(null); return; }
     const nextNodes = (graph.nodes || []).map((node) => node.id === modalStudio.nodeId
@@ -7682,11 +7759,12 @@ export function App() {
     setTabs((previous) => previous.map((tab) => tab.id === graph.id ? { ...tab, nodes: nextNodes, isDirty: true } : tab));
     if (activeTabId === graph.id) setActiveNodes(nextNodes);
     setModalStudio(null);
-  }, [activeProjectId, activeTabId, modalStudio, recordHistory, studioLocks, tabs]);
+  }, [activeProjectId, activeTabId, clientEditorLocks, modalStudio, recordHistory, studioLocks, tabs]);
 
   const updateEmbedStudioBlockValue = useCallback((blockId, fieldKey, value, blockCollection = 'blocks') => {
     const current = embedStudioRef.current;
-    if (!current || isStudioLockActive(studioLocks, current.projectId, current.graphId, current.collabId)) return;
+    if (!current || isClientEditorLockActive(clientEditorLocks, current.projectId, current.graphId, current.collabId)
+      || isStudioLockActive(studioLocks, current.projectId, current.graphId, current.collabId)) return;
     recordEmbedStudioHistory(current);
     const patchNodes = (nodes) => (nodes || []).map((block) => {
       if (block.id === blockId) {
@@ -7703,11 +7781,12 @@ export function App() {
     const next = { ...current, [collection]: patchNodes(current[collection] || []), isDirty: true };
     setEmbedStudio(next);
     sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'embed', draft: collaborativeEmbedDraft(next) });
-  }, [sendCollaborationAction, setEmbedStudio, studioLocks]);
+  }, [clientEditorLocks, sendCollaborationAction, setEmbedStudio, studioLocks]);
 
   const applyDiscordTextStudio = useCallback((value) => {
     if (!discordTextStudio) return false;
-    if (isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, discordTextStudio.collabId)) return false;
+    if (isClientEditorLockActive(clientEditorLocks, discordTextStudio.projectId, discordTextStudio.graphId, discordTextStudio.collabId)
+      || isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, discordTextStudio.collabId)) return false;
     if (discordTextStudio.projectId !== activeProjectId) { setDiscordTextStudio(null); if (discordTextStudio.standaloneTab) clearStudioWorkspaceTab(discordTextStudio.collabId); return false; }
     const nextValue = String(value);
     if (typeof discordTextStudio.applyValue === 'function') {
@@ -7733,7 +7812,7 @@ export function App() {
     setDiscordTextStudio(null);
     if (discordTextStudio.standaloneTab) clearStudioWorkspaceTab(discordTextStudio.collabId);
     return true;
-  }, [activeProjectId, activeTabId, clearStudioWorkspaceTab, discordTextStudio, recordHistory, studioLocks, tabs, updateEmbedStudioBlockValue]);
+  }, [activeProjectId, activeTabId, clientEditorLocks, clearStudioWorkspaceTab, discordTextStudio, recordHistory, studioLocks, tabs, updateEmbedStudioBlockValue]);
 
   const openEmbedStudioForNode = useCallback((node, routeOverride = null) => {
     if (node?.id && activeTabId) studioFocusReturnRef.current = { graphId: activeTabId, nodeId: node.id };
@@ -7877,7 +7956,8 @@ export function App() {
 
   const updateEmbedStudioDraft = useCallback((patchOrUpdater) => {
     const current = embedStudioRef.current;
-    if (!current || isStudioLockActive(studioLocks, current.projectId, current.graphId, current.collabId)) return;
+    if (!current || isClientEditorLockActive(clientEditorLocks, current.projectId, current.graphId, current.collabId)
+      || isStudioLockActive(studioLocks, current.projectId, current.graphId, current.collabId)) return;
     const patch = typeof patchOrUpdater === 'function' ? patchOrUpdater(current) : patchOrUpdater;
     if (!patch || typeof patch !== 'object') return;
     recordEmbedStudioHistory(current);
@@ -7892,7 +7972,7 @@ export function App() {
       kind: 'studio-draft', studioId: current.collabId, studioType: 'embed',
       draft: collaborativeEmbedDraft(next)
     });
-  }, [sendCollaborationAction, setEmbedStudio, studioLocks]);
+  }, [clientEditorLocks, sendCollaborationAction, setEmbedStudio, studioLocks]);
 
   const handleEmbedStudioIssuesChange = useCallback((hasIssues) => {
     const collabId = embedStudioRef.current?.collabId;
@@ -9920,8 +10000,7 @@ export function App() {
         event.preventDefault();
         event.stopPropagation();
         if (!(target instanceof HTMLElement && target.closest('[role="dialog"]')) && !closeGraphDialog) {
-          if (activeCollabStudio) handleToggleStudioLock();
-          else handleToggleLock();
+          handleToggleLock();
         }
         return;
       }
@@ -10122,7 +10201,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [activeCollabStudio, activeNodes, activeProjectId, activeStudioTabId, activeTabId, authToken, botStatus, closeGraphDialog, closeStudioWorkspaceTab, colorTheme, currentUser, desktopMode, desktopPasskeyBridgeState, discordTextStudioOpenForActiveGraph, embedStudio, embedStudioOpenForActiveGraph, handleAddBlankGraph, handleAddTab, handleAutoLayout, handleCloseTab, handleColorThemeChange, handleExportBot, handleSaveEmbedShortcut, handleSaveGraph, handleSaveTextStudio, handleRedo, handleToggleLock, handleToggleStudioLock, handleStartBot, handleStopBot, handleUndo, hasUnsavedStudioChanges, intelMacDevDesktop, isBotSidebarOpen, isLibraryOpen, isPluginStoreOpen, isProjectsOpen, isReady, isVariablesOpen, isLocked, localDesktopWorkspace, needsProjectOnboarding, needsSetup, nodeMoveLockState, openNodeRename, openPaletteAt, rememberUserGraph, remoteWorkspaceBlocked, requestConfirmation, savedGraphs, selectedCanvasNodeCount, selectedCanvasNodeId, settings.shortcuts, shortcutPlatform, tabs, workspaceSwitchOpen]);
+  }, [activeCollabStudio, activeNodes, activeProjectId, activeStudioTabId, activeTabId, authToken, botStatus, closeGraphDialog, closeStudioWorkspaceTab, colorTheme, currentUser, desktopMode, desktopPasskeyBridgeState, discordTextStudioOpenForActiveGraph, embedStudio, embedStudioOpenForActiveGraph, handleAddBlankGraph, handleAddTab, handleAutoLayout, handleCloseTab, handleColorThemeChange, handleExportBot, handleSaveEmbedShortcut, handleSaveGraph, handleSaveTextStudio, handleRedo, handleToggleLock, handleStartBot, handleStopBot, handleUndo, hasUnsavedStudioChanges, intelMacDevDesktop, isBotSidebarOpen, isLibraryOpen, isPluginStoreOpen, isProjectsOpen, isReady, isVariablesOpen, isLocked, localDesktopWorkspace, needsProjectOnboarding, needsSetup, nodeMoveLockState, openNodeRename, openPaletteAt, rememberUserGraph, remoteWorkspaceBlocked, requestConfirmation, savedGraphs, selectedCanvasNodeCount, selectedCanvasNodeId, settings.shortcuts, shortcutPlatform, tabs, workspaceSwitchOpen]);
 
   const handleUpdateSettings = (next) => {
     if (safeMode) return;
@@ -10605,11 +10684,13 @@ export function App() {
         hasBotToken={projectHasBotToken}
         currentUser={currentUser}
         localWorkspace={localDesktopWorkspace}
-        isLocked={activeCollabStudio ? Boolean(activeStudioLock?.locked) || !canWriteGraphs : isLocked || !canWriteGraphs}
+        isLocked={activeClientLocked || Boolean(activeSharedLock?.locked) || !canWriteGraphs}
+        isClientLocked={activeClientLocked}
+        isSharedLocked={Boolean(activeSharedLock?.locked)}
+        sharedLockUsername={activeSharedLock?.username || ''}
         lockLabel={activeCollabStudio?.lockLabel || 'canvas'}
-        onToggleLock={activeCollabStudio
-          ? canWriteGraphs && collaborationSocketStatus === 'connected' ? handleToggleStudioLock : undefined
-          : canWriteGraphs ? handleToggleLock : undefined}
+        onToggleLock={canWriteGraphs ? handleToggleLock : undefined}
+        onToggleSharedLock={!localDesktopWorkspace && canWriteGraphs && collaborationSocketStatus === 'connected' ? handleToggleSharedLock : undefined}
         onSelectTab={(graphId) => {
           if (studioWorkspaceTab && activeStudioTabId === studioWorkspaceTab.id) {
             studioDraftsRef.current.set(studioWorkspaceTab.id, { embedStudio, modalStudio, discordTextStudio });
@@ -10724,7 +10805,7 @@ export function App() {
             key={embedStudio.collabId || `${embedStudio.graphId}:${embedStudio.nodeId || embedStudio.id || embedStudio.kind || 'new'}`}
             desktopMode={desktopMode}
             debugMode={settings.debugMode === true}
-            readOnly={!canWriteGraphs || isStudioLockActive(studioLocks, embedStudio.projectId, embedStudio.graphId, embedStudio.collabId)}
+            readOnly={!canWriteGraphs || isClientEditorLockActive(clientEditorLocks, embedStudio.projectId, embedStudio.graphId, embedStudio.collabId) || isStudioLockActive(studioLocks, embedStudio.projectId, embedStudio.graphId, embedStudio.collabId)}
             name={embedStudio.name}
             content={embedStudio.content || ''}
             blocks={embedStudio.blocks}
@@ -10797,7 +10878,7 @@ export function App() {
             contentType={discordTextStudio.contentType || ''}
             language={discordTextStudio.language || ''}
             value={discordTextStudio.value}
-            readOnly={Boolean(discordTextStudio.readOnly) || !canWriteGraphs || isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, discordTextStudio.collabId)}
+            readOnly={Boolean(discordTextStudio.readOnly) || !canWriteGraphs || isClientEditorLockActive(clientEditorLocks, discordTextStudio.projectId, discordTextStudio.graphId, discordTextStudio.collabId) || isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, discordTextStudio.collabId)}
             plainText={Boolean(discordTextStudio.plainText)}
             standaloneTab={Boolean(discordTextStudio.standaloneTab)}
             initialViewState={studioViewStatesRef.current.get(discordTextStudio.collabId)}
@@ -10817,7 +10898,8 @@ export function App() {
             remoteCursors={textStudioCursors}
             onDraftChange={(draft, caret) => {
               const collabId = discordTextStudio.collabId;
-              if (!canWriteGraphs || isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, collabId)) return;
+              if (!canWriteGraphs || isClientEditorLockActive(clientEditorLocks, discordTextStudio.projectId, discordTextStudio.graphId, collabId)
+                || isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, collabId)) return;
               const previous = textCollaborationRef.current.get(collabId) || { baseText: String(discordTextStudio.value || ''), localText: '', caret: 0 };
               textCollaborationRef.current.set(collabId, { ...previous, localText: String(draft), caret: Number(caret) || 0 });
               setDiscordTextStudio((current) => current?.collabId === collabId ? { ...current, localDraft: String(draft) } : current);
@@ -10854,6 +10936,7 @@ export function App() {
             key={slashCommandStudio.collabId}
             commandName={slashCommandStudio.commandName}
             options={slashCommandStudio.options}
+            readOnly={!canWriteGraphs || isClientEditorLockActive(clientEditorLocks, slashCommandStudio.projectId, slashCommandStudio.graphId, slashCommandStudio.collabId) || isStudioLockActive(studioLocks, slashCommandStudio.projectId, slashCommandStudio.graphId, slashCommandStudio.collabId)}
             collaborators={studioCollaborators}
             canUndo={historyAvailability.canUndo}
             canRedo={historyAvailability.canRedo}
@@ -10869,7 +10952,7 @@ export function App() {
           {modalStudioOpenForActiveGraph && <StudioErrorGuard name="Popup Studio" onRecover={() => { setModalStudio(null); if (modalStudio.standaloneTab) clearStudioWorkspaceTab(modalStudio.collabId); }}><PopupModalStudioView
             key={modalStudio.collabId || `${modalStudio.projectId}:${modalStudio.graphId}:${modalStudio.nodeId || modalStudio.id || 'new'}`}
             mode={modalStudio.mode || 'node'}
-            readOnly={!canWriteGraphs || isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)}
+            readOnly={!canWriteGraphs || isClientEditorLockActive(clientEditorLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId) || isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)}
             standaloneTab={Boolean(modalStudio.standaloneTab)}
             initialViewState={studioViewStatesRef.current.get(modalStudio.collabId)}
             pendingImportFile={modalStudio.pendingImportFile}
@@ -10878,7 +10961,7 @@ export function App() {
             onOpenImportedAsset={routeStudioImportToNewTab}
             onViewStateChange={(viewState) => studioViewStatesRef.current.set(modalStudio.collabId, viewState)}
             assetName={modalStudio.name || ''}
-            onNameChange={(name) => { if (isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)) return; setModalStudio((current) => { if (!current) return current; const next = { ...current, name, isDirty: true }; const draft = { name, modal: next.modal || {} }; if (current.collabId) sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft }); return next; }); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
+            onNameChange={(name) => { if (isClientEditorLockActive(clientEditorLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId) || isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)) return; setModalStudio((current) => { if (!current) return current; const next = { ...current, name, isDirty: true }; const draft = { name, modal: next.modal || {} }; if (current.collabId) sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft }); return next; }); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
             onSaveAsset={persistModalAsset}
             graphName={activeGraph?.name || 'Untitled graph'}
             nodeName={modalStudio.nodeName}
@@ -10907,6 +10990,9 @@ export function App() {
               const tabNodes = hasMatchingActiveNodes ? activeNodes : (tabGraph?.nodes || []);
               const tabConnections = hasMatchingActiveNodes ? activeConnections : (tabGraph?.connections || []);
               const tabName = isTabActive ? (activeGraph?.name || 'Untitled graph') : (tabGraph?.name || 'Untitled graph');
+              const tabCanvasClientLocked = isClientEditorLockActive(clientEditorLocks, activeProjectId, tabId, 'canvas');
+              const tabCanvasSharedLocked = Boolean(studioLocks[studioLockKey(activeProjectId, tabId, 'canvas')]?.locked);
+              const tabCanvasLocked = tabCanvasClientLocked || tabCanvasSharedLocked;
 
               return (
                 <NodeCanvas
@@ -10944,8 +11030,8 @@ export function App() {
                   nodeDefinitions={availableNodeDefinitions}
                   nodeDefinitionsReady={supportedWorkspaceNodeTypes !== null || failedWorkspaceNodeTypes.size > 0}
                   settings={settings}
-                  isLocked={isLocked || !canWriteGraphs || tabGraph?.enabled === false}
-                  canvasLocked={isLocked}
+                  isLocked={tabCanvasLocked || !canWriteGraphs || tabGraph?.enabled === false}
+                  canvasLocked={tabCanvasLocked}
                   canWriteGraphs={canWriteGraphs}
                   desktopMode={desktopMode}
                   shortcutPlatform={shortcutPlatform}
@@ -11027,7 +11113,10 @@ export function App() {
             {activeGraph && collaborators.length > 0 && <span className="canvas-collaborators" title={collaborators.slice(0, 8).map((person) => person.username).concat(collaborators.length > 8 ? [`…and ${collaborators.length - 8} more`] : []).join('\n')}><span className="context-separator">·</span> {collaborators.slice(0, 2).map((person) => person.username).join(', ')}{collaborators.length > 2 ? ` …and ${collaborators.length - 2} more` : ''}</span>}
             {(isAutoSavingActiveGraph || savingGraphIds.includes(activeTabId)) && <span className="canvas-saving-status" role="status" aria-live="polite">Saving…</span>}
           </div>
-          {isLocked && <div className="canvas-lock-state"><LockKeyhole size={13} /> Locked</div>}
+          {isLocked && <div className={`canvas-lock-state${activeCanvasSharedLocked ? ' is-shared' : ''}`}>
+            {activeCanvasSharedLocked ? <Users size={13} /> : <LockKeyhole size={13} />}
+            {activeCanvasSharedLocked ? `Locked for everyone${studioLocks[studioLockKey(activeProjectId, activeTabId, 'canvas')]?.username ? ` by ${studioLocks[studioLockKey(activeProjectId, activeTabId, 'canvas')].username}` : ''}` : 'Locked for me'}
+          </div>}
           </div>
           {isLibraryOpen && <Suspense fallback={<LazyFeatureLoading label="Opening Library…" kind="sidebar" isDesktop={desktopMode} width={sidebarWidths.library} />}><GraphLibraryPanel definitions={availableNodeDefinitions} newNodesUserKey={newNodesUserKey} graphActivity={projectCollaboration.projectId === activeProjectId ? projectCollaboration.graphActivity || [] : []} sidebarWidth={sidebarWidths.library} onSidebarResize={(width) => handleSidebarResize('library', width)} activeSection={librarySection} onActiveSectionChange={setLibrarySection} usageScope={activeProjectId} desktopMode={desktopMode} dockOpen={isControlDockOpen} showFrequentlyUsed={settings.showFrequentlyUsedLibraryItems !== false} shortcuts={settings.shortcuts} shortcutPlatform={shortcutPlatform} canImportGraph={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} canEditGraphs={Boolean(currentUser?.permissions?.includes('*') || currentUser?.permissions?.includes('graphs:write'))} unsavedGraphIds={tabs.filter((tab) => tab.isDirty || !savedGraphs.some((saved) => saved.id === tab.id)).map((tab) => tab.id)} onSetGraphEnabled={setGraphEnabled} onImportGraph={handleImportGraph} graphs={savedGraphs} graphValidationReports={graphValidationReportsMap} templates={graphTemplates} snapshots={graphSnapshots} nodePrefabs={nodePrefabs} embedAssets={embedAssets} mediaAssets={mediaAssets} regressionTests={regressionTests} graphVariables={availableVariables} defaultGraphId={defaultGraphId} activeGraph={activeGraph} openGraphIds={tabs.map((tab) => tab.id)} activeTabId={activeTabId} onClose={() => setIsLibraryOpen(false)} onOpenGraph={handleOpenGraph} onOpenGraphReview={handleOpenGraphReview} onUseTemplate={(template) => handleAddTab(template)} onCreateGraph={handleAddBlankGraph} onCreateFunction={handleAddFunctionGraph} onDeleteGraph={handleDeleteSavedGraph} onDeleteGraphs={handleDeleteSavedGraphs} onDuplicateGraph={handleDuplicateGraph} onRenameGraph={handleRenameGraph} onSaveGraph={handleSaveGraph} onSaveTemplate={handleSaveGraphTemplate} onDeleteTemplate={handleDeleteGraphTemplate} onSetDefault={handleSetDefaultGraph} onExportGraph={handleExportGraph} onExportBot={handleExportBot} exportInProgress={exportInProgress} onAddNode={handlePlaceNode} onAddPrefab={(prefab) => handleDropNode({ type: 'prefab', prefabId: prefab.id })} onDeletePrefab={handleDeleteNodePrefab} onCreateEmbed={createEmbedAsset} onCreateComponentsV2={createComponentsV2Asset} onCreateModal={createModalAsset} onOpenEmbed={openEmbedAsset} onOpenModal={openModalAsset} onDeleteEmbed={handleDeleteEmbedAsset} onManageVariables={(variable) => { const scope = variable?.scope === 'graph' ? 'graph' : 'project'; setRequestedVariableView('variables'); setRequestedVariableFocus(variable ? { id: variable.id, scope, requestId: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}` } : null); setVariableScope(scope); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onManageMedia={() => { setRequestedVariableView('media'); setIsProjectsOpen(false); setIsLibraryOpen(false); setIsPluginStoreOpen(false); setIsBotSidebarOpen(false); setIsVariablesOpen(true); }} onCreateSnapshot={async (graph, name) => {
             await ensureWorkspaceGraphsSaved();
