@@ -44,7 +44,6 @@
         width: 88px;
         height: 88px;
         object-fit: contain;
-        filter: drop-shadow(0 0 24px rgb(158 119 255 / 25%));
       }
 
       @keyframes boot-pulse {
@@ -67,7 +66,50 @@
   </head>
   <body>
     <div class="boot-mark" role="img" aria-label="ARC Studio is starting">
-      <img src="/arc.png" alt="">
+      <img src="/arc.png" data-arc-theme-icon alt="">
     </div>
+    <script>
+      try {
+        const palettes = ['default', 'cappuccino', 'crimson', 'neon-chiral', 'midnight', 'sunset', 'retro', 'monotone', 'kawaii'];
+        const config = window.__ARC_STUDIO_CONFIG__ || {};
+        const windowId = String(config.windowId || 'main');
+        const windowStorageKey = (key) => `${key}::window:${encodeURIComponent(windowId)}`;
+        const readWindowStorage = (key) => localStorage.getItem(windowStorageKey(key))
+          ?? (windowId === 'main' ? localStorage.getItem(key) : null);
+        const readAppStorage = (key) => {
+          if (readWindowStorage('arc_workspace_mode') !== 'remote') return readWindowStorage(key);
+          try {
+            const origin = new URL(readWindowStorage('arc_remote_workspace_url') || '').origin;
+            const scopedKey = `${windowStorageKey(key)}::workspace:${encodeURIComponent(origin)}`;
+            return localStorage.getItem(scopedKey)
+              ?? (windowId === 'main' ? localStorage.getItem(`${key}::workspace:${encodeURIComponent(origin)}`) : null);
+          } catch {
+            return readWindowStorage(key);
+          }
+        };
+        const storedPalette = readAppStorage('arc_color_theme');
+        const palette = palettes.includes(storedPalette) ? storedPalette : 'default';
+        const settings = JSON.parse(readAppStorage('arc_editor_settings') || '{}');
+        const choices = ['auto', ...palettes];
+        const choice = choices.includes(settings.appIconTheme) ? settings.appIconTheme : 'auto';
+        const selectedPalette = choice === 'auto' ? palette : choice;
+        const releaseChannel = config.releaseChannel === 'nightly' ? 'nightly' : 'stable';
+        const iconKey = selectedPalette === 'default' && releaseChannel === 'nightly' ? 'nightly' : selectedPalette;
+        const iconPath = `/theme-icons/${iconKey}-128.png`;
+        document.querySelectorAll('[data-arc-theme-icon]').forEach((image) => { image.src = iconPath; });
+
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (typeof invoke === 'function') {
+          void (async () => {
+            try {
+              const response = await fetch(`/theme-icons/${iconKey}-512.png`);
+              if (!response.ok) return;
+              const bytes = Array.from(new Uint8Array(await response.arrayBuffer()));
+              await invoke('set_application_icon', { iconPng: bytes });
+            } catch {}
+          })();
+        }
+      } catch {}
+    </script>
   </body>
 </html>
