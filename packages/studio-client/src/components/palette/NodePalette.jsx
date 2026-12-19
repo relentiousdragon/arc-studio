@@ -8,10 +8,12 @@ export function NodePalette({ isOpen, onClose, onSelectNode, pluginDefinitionsRe
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false);
   const [newNodesRevision, setNewNodesRevision] = useState(0);
   const inputRef = useRef(null);
   const resultsRef = useRef(null);
   const categoryRowRef = useRef(null);
+  const pointerPositionRef = useRef(null);
   const categories = ['All', ...new Set([...Object.values(NodeCategories), ...definitions.map((node) => node.category).filter(Boolean)])];
   const newNodes = useMemo(() => getVisibleNewNodeDefinitions(definitions, newNodesUserKey), [definitions, newNodesUserKey, newNodesRevision, pluginDefinitionsRevision]);
   const showNewSection = !query.trim() && selectedCategory === 'All' && newNodes.length > 0;
@@ -30,6 +32,8 @@ export function NodePalette({ isOpen, onClose, onSelectNode, pluginDefinitionsRe
     setQuery('');
     setSelectedCategory('All');
     setActiveIndex(0);
+    setKeyboardNavigation(false);
+    pointerPositionRef.current = null;
     markNewNodeDefinitionsSeen(getVisibleNewNodeDefinitions(definitions, newNodesUserKey), newNodesUserKey);
     setNewNodesRevision((revision) => revision + 1);
     const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 40);
@@ -44,8 +48,8 @@ export function NodePalette({ isOpen, onClose, onSelectNode, pluginDefinitionsRe
     if (!isOpen) return undefined;
     const onKeyDown = (event) => {
       if (event.key === 'Escape') onClose?.();
-      if (event.key === 'ArrowDown') { event.preventDefault(); setActiveIndex((value) => Math.min(value + 1, navigableNodes.length - 1)); }
-      if (event.key === 'ArrowUp') { event.preventDefault(); setActiveIndex((value) => Math.max(value - 1, 0)); }
+      if (event.key === 'ArrowDown') { event.preventDefault(); setKeyboardNavigation(true); setActiveIndex((value) => Math.min(value + 1, navigableNodes.length - 1)); }
+      if (event.key === 'ArrowUp') { event.preventDefault(); setKeyboardNavigation(true); setActiveIndex((value) => Math.max(value - 1, 0)); }
       if (event.key === 'Enter' && navigableNodes[activeIndex] && !navigableNodes[activeIndex].loadFailed) {
         event.preventDefault();
         onSelectNode?.(navigableNodes[activeIndex].type);
@@ -74,14 +78,26 @@ export function NodePalette({ isOpen, onClose, onSelectNode, pluginDefinitionsRe
     option?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [activeIndex, isOpen, navigableNodes.length]);
 
+  const handlePointerMove = (event) => {
+    if (event.pointerType === 'touch') return;
+    const position = { x: event.clientX, y: event.clientY };
+    const previous = pointerPositionRef.current;
+    pointerPositionRef.current = position;
+    if (previous && previous.x === position.x && previous.y === position.y) return;
+    if (!previous && !event.movementX && !event.movementY) return;
+    setKeyboardNavigation(false);
+    const option = event.target instanceof Element ? event.target.closest('.palette-result') : null;
+    if (option && resultsRef.current?.contains(option)) setActiveIndex(Number(option.dataset.paletteIndex));
+  };
+
   if (!isOpen) return null;
 
   return (
-    <div className="dialog-scrim palette-scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose?.()}>
-      <section className="node-palette" role="dialog" aria-modal="true" aria-label="Add node">
+    <div className={`dialog-scrim palette-scrim${keyboardNavigation ? ' is-keyboard-mode' : ''}`} onMouseDown={(event) => event.target === event.currentTarget && onClose?.()} onPointerMove={handlePointerMove}>
+      <section className={`node-palette${keyboardNavigation ? ' is-keyboard-mode' : ''}`} role="dialog" aria-modal="true" aria-label="Add node">
         <div className="palette-search-row">
           <Search size={18} />
-          <input ref={inputRef} value={query} onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }} placeholder="Find a node…" aria-label="Search nodes" />
+          <input ref={inputRef} value={query} onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); setKeyboardNavigation(true); }} placeholder="Find a node…" aria-label="Search nodes" />
           <button className="icon-button compact" onClick={onClose} aria-label="Close node palette"><X size={16} /></button>
         </div>
         <div ref={categoryRowRef} className="palette-category-row" role="tablist" aria-label="Node categories">
@@ -90,14 +106,14 @@ export function NodePalette({ isOpen, onClose, onSelectNode, pluginDefinitionsRe
       <div ref={resultsRef} className="palette-results" role="listbox">
           {showNewSection && <section className="palette-new-section" aria-label="New nodes">
             <h3>New nodes <span>{newNodes.length}</span></h3>
-            {newNodes.map((node, index) => <button key={`new-${node.type}`} type="button" role="option" aria-selected={activeIndex === index} className={`palette-result palette-new-result ${activeIndex === index ? 'is-active' : ''} ${node.loadFailed ? 'is-node-load-failed' : ''}`} disabled={Boolean(node.loadFailed)} title={node.loadFailed ? 'Failed to load this node' : undefined} onMouseEnter={() => setActiveIndex(index)} onClick={() => { onSelectNode?.(node.type); onClose?.(); }}>
+            {newNodes.map((node, index) => <button key={`new-${node.type}`} type="button" role="option" data-palette-index={index} aria-selected={activeIndex === index} className={`palette-result palette-new-result ${activeIndex === index ? 'is-active' : ''} ${node.loadFailed ? 'is-node-load-failed' : ''}`} disabled={Boolean(node.loadFailed)} title={node.loadFailed ? 'Failed to load this node' : undefined} onMouseEnter={() => { if (!keyboardNavigation) setActiveIndex(index); }} onClick={() => { onSelectNode?.(node.type); onClose?.(); }}>
               <span className="palette-node-icon" style={{ '--node-accent': node.color }}><NodeTypeIcon type={node.type} color={node.color} size={15} /></span>
               <span className="palette-node-copy"><strong>{node.label}<i className="node-new-badge">NEW</i></strong><small>{node.description}</small></span>
               <span className="palette-node-category">{node.category}</span>
             </button>)}
           </section>}
           {filteredNodes.length ? filteredNodes.map((node, index) => (
-            <button key={node.type} type="button" role="option" aria-selected={activeIndex === index + (showNewSection ? newNodes.length : 0)} aria-label={node.pluginAdapter ? `${node.label}. Plugin node from ${node.pluginName || node.pluginId || 'an installed plugin'}` : undefined} className={`palette-result ${activeIndex === index + (showNewSection ? newNodes.length : 0) ? 'is-active' : ''} ${node.loadFailed ? 'is-node-load-failed' : ''}`} disabled={Boolean(node.loadFailed)} title={node.loadFailed ? 'Failed to load this node' : undefined} onMouseEnter={() => setActiveIndex(index + (showNewSection ? newNodes.length : 0))} onClick={() => { onSelectNode?.(node.type); onClose?.(); }}>
+            <button key={node.type} type="button" role="option" data-palette-index={index + (showNewSection ? newNodes.length : 0)} aria-selected={activeIndex === index + (showNewSection ? newNodes.length : 0)} aria-label={node.pluginAdapter ? `${node.label}. Plugin node from ${node.pluginName || node.pluginId || 'an installed plugin'}` : undefined} className={`palette-result ${activeIndex === index + (showNewSection ? newNodes.length : 0) ? 'is-active' : ''} ${node.loadFailed ? 'is-node-load-failed' : ''}`} disabled={Boolean(node.loadFailed)} title={node.loadFailed ? 'Failed to load this node' : undefined} onMouseEnter={() => { if (!keyboardNavigation) setActiveIndex(index + (showNewSection ? newNodes.length : 0)); }} onClick={() => { onSelectNode?.(node.type); onClose?.(); }}>
               <span className="palette-node-icon" style={{ '--node-accent': node.color }}><NodeTypeIcon type={node.type} color={node.color} size={15} /></span>
               <span className="palette-node-copy"><strong>{node.label}{isNodeDefinitionNew(node, Date.now(), newNodesUserKey) && <i className="node-new-badge">NEW</i>}</strong><small>{node.description}</small></span>
               {node.pluginAdapter && <span className="node-plugin-origin palette-plugin-origin" title={`Plugin node from ${node.pluginName || node.pluginId || 'an installed plugin'}`} aria-label={`Plugin node from ${node.pluginName || node.pluginId || 'an installed plugin'}`}><Puzzle size={13} /></span>}
