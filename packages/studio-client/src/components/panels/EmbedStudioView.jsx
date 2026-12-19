@@ -372,6 +372,7 @@ export function EmbedStudioView({
   initialViewState = null,
   pendingImportFile = null,
   onPendingImportFileHandled,
+  onImportResolved,
   onViewStateChange,
   isContentWired = false,
   isEmbedWired = false,
@@ -549,6 +550,7 @@ export function EmbedStudioView({
       setPendingAssetImport({ file, asset, summary: getAssetImportSummary(file, asset, 'message') });
     } catch (error) {
       window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not read this asset.', type: 'error' });
+      onImportResolved?.();
     }
   };
   useEffect(() => {
@@ -577,7 +579,7 @@ export function EmbedStudioView({
       window.__arc?.events?.emit?.('toast:notify', { title: 'Asset imported', message: restored.mediaUploadFailed ? 'Message loaded. Some files remain embedded in this draft because they could not be added to project media.' : 'Message and uploaded files loaded into the studio.', type: restored.mediaUploadFailed ? 'warning' : 'success' });
     } catch (error) {
       window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not import this asset.', type: 'error' });
-    }
+    } finally { onImportResolved?.(); }
   };
   const sendToWebhook = async () => {
     if (!webhookUrl.trim() || webhookSending) return;
@@ -2844,7 +2846,7 @@ export function EmbedStudioView({
       })()}
       <AssetImportConfirmation
         summary={pendingAssetImport?.summary}
-        onCancel={() => setPendingAssetImport(null)}
+        onCancel={() => { setPendingAssetImport(null); onImportResolved?.(); }}
         onConfirm={confirmAssetImport}
       />
     </>
