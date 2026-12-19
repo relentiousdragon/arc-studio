@@ -11,8 +11,17 @@ import { emitTo, listen as listenTauriEvent } from '@tauri-apps/api/event';
 //
 async function readResponse(response, fallback) {
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401) throw new Error('Your workspace session has expired. Sign in again, then retry.');
   if (!response.ok) throw new Error(data.error || fallback);
   return data;
+}
+
+function pluginRequestErrorMessage(error, fallback) {
+  const message = String(error?.message || fallback);
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError' || /timed out|timeout|aborted due to timeout/i.test(message)) {
+    return 'The plugin source took too long to respond. Check your connection and try again.';
+  }
+  return message || fallback;
 }
 
 async function fileToBase64(file) {
@@ -147,9 +156,9 @@ export function PluginStoreModal({ isOpen, onClose, authToken, onInstalled, canI
     if (sourceResult.status === 'fulfilled' && sourceResult.value.repository?.url) setRepository(sourceResult.value.repository);
 
     const failures = [];
-    if (installedResult.status === 'rejected') failures.push(installedResult.reason?.message || 'Could not load installed plugins.');
-    if (catalogResult.status === 'rejected') failures.push(catalogResult.reason?.message || 'Could not load plugin catalog.');
-    if (sourceResult.status === 'rejected') failures.push(sourceResult.reason?.message || 'Could not load plugin source settings.');
+    if (installedResult.status === 'rejected') failures.push(pluginRequestErrorMessage(installedResult.reason, 'Could not load installed plugins.'));
+    if (catalogResult.status === 'rejected') failures.push(pluginRequestErrorMessage(catalogResult.reason, 'Could not load plugin catalog.'));
+    if (sourceResult.status === 'rejected') failures.push(pluginRequestErrorMessage(sourceResult.reason, 'Could not load plugin source settings.'));
 
     if (canInstall && installedResult.status === 'fulfilled') {
       try {
@@ -157,9 +166,9 @@ export function PluginStoreModal({ isOpen, onClose, authToken, onInstalled, canI
         const updateData = await readResponse(updateResponse, 'Could not check automatic plugin updates.');
         if (Array.isArray(updateData.installed)) setInstalled(updateData.installed);
         if (updateData.updated?.length) await onInstalled?.(updateData.installed);
-        if (updateData.errors?.length) failures.push(`Some automatic updates failed: ${updateData.errors.map((item) => `${item.id}: ${item.message}`).join(' · ')}`);
+        if (updateData.errors?.length) failures.push(`Some automatic updates failed: ${updateData.errors.map((item) => `${item.id}: ${pluginRequestErrorMessage({ message: item.message }, 'Update failed.')}`).join(' · ')}`);
       } catch (updateError) {
-        failures.push(updateError.message || 'Could not check automatic plugin updates.');
+        failures.push(pluginRequestErrorMessage(updateError, 'Could not check automatic plugin updates.'));
       }
     }
     setError([...new Set(failures.filter(Boolean))].join(' · '));
@@ -375,8 +384,9 @@ export function PluginStoreModal({ isOpen, onClose, authToken, onInstalled, canI
       await loadStore();
       return { ok: true };
     } catch (installError) {
-      setError(installError.message || 'Could not install plugin.');
-      return { ok: false, error: installError.message || 'Could not install plugin.' };
+      const message = pluginRequestErrorMessage(installError, 'Could not install plugin.');
+      setError(message);
+      return { ok: false, error: message };
     } finally {
       setBusyId('');
       setImportingLocal(false);
