@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { getArcUiScale } from '../../core/uiScale.js';
 //
 export function ContextMenuSubmenu({
@@ -8,6 +9,7 @@ export function ContextMenuSubmenu({
   nativeLabel = label,
   separatorAfter = false,
   keepOpenOnSelect = false,
+  scrollable = false,
   onClose,
   maxWidth = 360,
   maxHeight = 320,
@@ -15,9 +17,13 @@ export function ContextMenuSubmenu({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
+  const [scrollDirection, setScrollDirection] = useState(0);
+  const [canScrollUp, setCanScrollUp] = useState(false);
+  const [canScrollDown, setCanScrollDown] = useState(false);
   const [placement, setPlacement] = useState({ side: 'right', top: 0, width: maxWidth, maxHeight });
   const submenuRef = useRef(null);
   const panelRef = useRef(null);
+  const listRef = useRef(null);
   const closeTimerRef = useRef(null);
 
   useEffect(() => () => {
@@ -40,16 +46,36 @@ export function ContextMenuSubmenu({
     setPlacement({ side: opensLeft ? 'left' : 'right', top: (topPx - bounds.top) / uiScale, width, maxHeight: boundedMaxHeight });
   }, [maxHeight, maxWidth, uiScale]);
 
+  const updateScrollState = useCallback(() => {
+    const list = listRef.current;
+    if (!list || !scrollable) return;
+    setCanScrollUp(list.scrollTop > 1);
+    setCanScrollDown(list.scrollTop + list.clientHeight < list.scrollHeight - 1);
+  }, [scrollable]);
+
   useLayoutEffect(() => {
-    if (isOpen) updatePlacement();
-  }, [isOpen, children, updatePlacement]);
+    if (!isOpen) return;
+    updatePlacement();
+    updateScrollState();
+  }, [isOpen, children, updatePlacement, updateScrollState]);
 
   useEffect(() => {
     if (!isOpen || !panelRef.current) return undefined;
-    const observer = new ResizeObserver(updatePlacement);
+    const observer = new ResizeObserver(() => {
+      updatePlacement();
+      updateScrollState();
+    });
     observer.observe(panelRef.current);
+    if (listRef.current) observer.observe(listRef.current);
     return () => observer.disconnect();
-  }, [isOpen, updatePlacement]);
+  }, [isOpen, updatePlacement, updateScrollState]);
+
+  useEffect(() => {
+    if (!isOpen || !scrollable || !listRef.current) return undefined;
+    const observer = new MutationObserver(updateScrollState);
+    observer.observe(listRef.current, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, [isOpen, scrollable, updateScrollState]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -57,6 +83,17 @@ export function ContextMenuSubmenu({
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, [isOpen, updatePlacement]);
+
+  useEffect(() => {
+    if (!isOpen || !scrollDirection || !scrollable) return undefined;
+    const timer = window.setInterval(() => {
+      if (!listRef.current) return;
+      const previousTop = listRef.current.scrollTop;
+      listRef.current.scrollTop += scrollDirection * 12;
+      if (listRef.current.scrollTop === previousTop) setScrollDirection(0);
+    }, 30);
+    return () => window.clearInterval(timer);
+  }, [isOpen, scrollDirection, scrollable]);
 
   useEffect(() => {
     if (!isPinned) return undefined;
@@ -67,6 +104,7 @@ export function ContextMenuSubmenu({
       if (!targetTrigger || !menu?.contains(targetTrigger) || submenuRef.current?.contains(targetTrigger)) return;
       setIsPinned(false);
       setIsOpen(false);
+      setScrollDirection(0);
     };
     document.addEventListener('click', closeForAnotherSubmenu, true);
     return () => document.removeEventListener('click', closeForAnotherSubmenu, true);
@@ -88,6 +126,7 @@ export function ContextMenuSubmenu({
     if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = window.setTimeout(() => {
       setIsOpen(false);
+      setScrollDirection(0);
       closeTimerRef.current = null;
     }, 180);
   };
@@ -122,6 +161,7 @@ export function ContextMenuSubmenu({
             }
             setIsPinned(false);
             setIsOpen(false);
+            setScrollDirection(0);
             return;
           }
           enterSubmenu();
@@ -134,7 +174,6 @@ export function ContextMenuSubmenu({
         ref={panelRef}
         className="context-menu-submenu-panel"
         role="menu"
-        data-native-submenu-items
         onPointerEnter={enterSubmenu}
         onPointerLeave={leaveSubmenu}
         onClick={(event) => {
@@ -143,6 +182,7 @@ export function ContextMenuSubmenu({
           if (!item || item.closest('[data-native-menu-ignore], .context-menu-submenu-trigger')) return;
           setIsPinned(false);
           setIsOpen(false);
+          setScrollDirection(0);
           onClose?.();
         }}
         style={{
@@ -151,7 +191,13 @@ export function ContextMenuSubmenu({
           '--context-submenu-max-height': `${placement.maxHeight}px`
         }}
       >
-        {content}
+        {scrollable
+          ? <>
+            {canScrollUp && <button type="button" className="context-menu-submenu-scroll" data-native-menu-ignore aria-label="Scroll submenu up" onPointerEnter={() => setScrollDirection(-1)} onPointerLeave={() => setScrollDirection(0)} onClick={() => { if (listRef.current) listRef.current.scrollTop -= 120; }}><ChevronUp size={13} /></button>}
+            <div ref={listRef} className="context-menu-submenu-list" data-native-submenu-items onScroll={updateScrollState}>{content}</div>
+            {canScrollDown && <button type="button" className="context-menu-submenu-scroll" data-native-menu-ignore aria-label="Scroll submenu down" onPointerEnter={() => setScrollDirection(1)} onPointerLeave={() => setScrollDirection(0)} onClick={() => { if (listRef.current) listRef.current.scrollTop += 120; }}><ChevronDown size={13} /></button>}
+          </>
+          : <div data-native-submenu-items>{content}</div>}
       </div>
     </div>
     {separatorAfter && <div className="context-menu-separator" data-native-submenu-end role="separator" aria-hidden="true" />}
