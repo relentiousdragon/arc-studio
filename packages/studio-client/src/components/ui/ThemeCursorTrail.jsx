@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { getThemeVisualEffects, normalizeThemePreset } from '../../core/themeEngine.js';
 
 const randomBetween = (min, max) => min + Math.random() * (max - min);
@@ -10,7 +11,7 @@ function drawSparkle(context, particle) {
   context.globalAlpha = particle.alpha;
   context.fillStyle = particle.color;
   context.shadowColor = particle.color;
-  context.shadowBlur = 5;
+  context.shadowBlur = particle.glow;
   context.beginPath();
   context.moveTo(0, -particle.size);
   context.quadraticCurveTo(particle.size * 0.18, -particle.size * 0.18, particle.size, 0);
@@ -21,10 +22,10 @@ function drawSparkle(context, particle) {
   context.restore();
 }
 
-export function ThemeCursorTrail({ colorTheme = 'default', enabled = true, reducedMotion = false }) {
+export function ThemeCursorTrail({ colorTheme = 'default', customTheme = null, enabled = true, reducedMotion = false }) {
   const canvasRef = useRef(null);
   const themeId = normalizeThemePreset(colorTheme);
-  const effect = getThemeVisualEffects(themeId)?.cursorTrail;
+  const effect = getThemeVisualEffects(themeId, customTheme)?.cursorTrail;
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true);
 
   useEffect(() => {
@@ -114,11 +115,12 @@ export function ThemeCursorTrail({ colorTheme = 'default', enabled = true, reduc
       particles.push({
         x: x + randomBetween(-2, 2),
         y: y + randomBetween(-2, 2),
-        vx: randomBetween(-9, 9),
-        vy: randomBetween(-24, -12),
-        size: randomBetween(2.1, 4.1),
+        vx: randomBetween(-effect.horizontalDrift, effect.horizontalDrift),
+        vy: randomBetween(-effect.riseSpeed * 1.35, -effect.riseSpeed * 0.65),
+        size: randomBetween(effect.sparkleSize * 0.68, effect.sparkleSize * 1.32),
         rotation: randomBetween(0, Math.PI),
-        rotationSpeed: randomBetween(-1.3, 1.3),
+        rotationSpeed: randomBetween(-effect.rotationSpeed, effect.rotationSpeed),
+        glow: effect.glow,
         age: 0,
         alpha: 1,
         color: colors[Math.floor(Math.random() * colors.length)]
@@ -174,5 +176,7 @@ export function ThemeCursorTrail({ colorTheme = 'default', enabled = true, reduc
   }, [effect, enabled, prefersReducedMotion, reducedMotion]);
 
   if (!enabled || !effect) return null;
-  return <canvas ref={canvasRef} className="theme-cursor-trail" aria-hidden="true" />;
+  return typeof document !== 'undefined' && document.body
+    ? createPortal(<canvas ref={canvasRef} className="theme-cursor-trail" aria-hidden="true" />, document.body)
+    : null;
 }
