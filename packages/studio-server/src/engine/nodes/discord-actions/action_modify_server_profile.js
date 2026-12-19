@@ -30,14 +30,14 @@ export default {
       "label": "Avatar (Optional)",
       "type": "string",
       "defaultValue": "",
-      "description": "Server avatar image URL, project media path, or base64 data URI."
+      "description": "Select project media, use an image URL or data URI, or connect an image value."
     },
     {
       "id": "banner",
       "label": "Banner (Optional)",
       "type": "string",
       "defaultValue": "",
-      "description": "Server banner image URL, project media path, or base64 data URI."
+      "description": "Select project media, use an image URL or data URI, or connect an image value."
     },
     {
       "id": "bio",
