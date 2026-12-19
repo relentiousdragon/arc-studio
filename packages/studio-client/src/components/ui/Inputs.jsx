@@ -6,12 +6,12 @@ function makeId(prefix, label, generatedId) {
   return prefix + (label ? label.toLowerCase().replace(/[^a-z0-9]+/g, '-') : generatedId);
 }
 //
-export function TextInput({ label, error, helper, icon: Icon, rightElement, className = '', wrapperClassName = '', inputRef, id, type = 'text', ...props }) {
+export function TextInput({ label, error, helper, icon: Icon, rightElement, className = '', wrapperClassName = '', inputRef, id, type = 'text', searchId, ...props }) {
   const generatedId = useId();
   const inputId = id || makeId('field-', label, generatedId);
   const maxLength = props.maxLength;
   const characterCount = maxLength != null ? String(props.value ?? '').length : 0;
-  return <div className="field-group">
+  return <div className="field-group" data-setting-id={searchId}>
     {label && <div className="field-heading"><label htmlFor={inputId}>{label}</label>{helper && <small>{helper}</small>}</div>}
     <div className={`field-control ${Icon ? 'has-icon' : ''} ${error ? 'has-error' : ''} ${maxLength != null ? 'has-character-count' : ''} ${wrapperClassName}`}>
       {Icon && <Icon className="field-leading-icon" size={15} />}
@@ -83,12 +83,13 @@ export function SecretKeyInput({ label, value = '', onChange, placeholder = 'Ent
   </div>;
 }
 
-export function Toggle({ label, description, checked, onChange, id, disabled = false }) {
+export function Toggle({ label, description, checked, onChange, id, disabled = false, controlPrefix = null, searchId }) {
   const generatedId = useId();
   const toggleId = id || `toggle-${generatedId}`;
-  return <div className="setting-row">
+  const control = <button id={toggleId} type="button" role="switch" aria-checked={Boolean(checked)} disabled={disabled} className={`toggle-switch ${checked ? 'is-on' : ''}`} onClick={() => onChange(!checked)}><span /></button>;
+  return <div className="setting-row" data-setting-id={searchId}>
     <div className="setting-copy"><label htmlFor={toggleId}>{label}</label>{description && <p>{description}</p>}</div>
-    <button id={toggleId} type="button" role="switch" aria-checked={Boolean(checked)} disabled={disabled} className={`toggle-switch ${checked ? 'is-on' : ''}`} onClick={() => onChange(!checked)}><span /></button>
+    {controlPrefix ? <div className="setting-control-group"><span className="setting-control-prefix">{controlPrefix}</span>{control}</div> : control}
   </div>;
 }
 
@@ -101,10 +102,10 @@ export function NumberInput({ label, value, onChange, min = 0, max = 100000, ste
   return <div className="field-group"><label className="field-heading" htmlFor={inputId}>{label}</label><div className="number-stepper"><button type="button" onClick={() => change(-step)} aria-label="Decrease"><Minus size={14} /></button><input id={inputId} type="number" value={draft} min={min} max={max} step={step} className={draft === '' ? 'is-empty-number' : ''} aria-invalid={draft === '' || undefined} onChange={(event) => { const next = event.target.value; setDraft(next); if (next !== '') onChange(Number(next)); }} /><button type="button" onClick={() => change(step)} aria-label="Increase"><Plus size={14} /></button></div></div>;
 }
 
-export function SelectInput({ label, value, onChange, options = [], id }) {
+export function SelectInput({ label, value, onChange, options = [], id, searchId }) {
   const generatedId = useId();
   const inputId = id || `select-${generatedId}`;
-  return <div className="field-group">{label && <div className="field-heading">{label}</div>}<AnimatedDropdown value={value} onChange={onChange} options={options} ariaLabel={label || inputId} className="form-dropdown" searchable={options.length >= 8} /></div>;
+  return <div className="field-group" data-setting-id={searchId}>{label && <div className="field-heading">{label}</div>}<AnimatedDropdown value={value} onChange={onChange} options={options} ariaLabel={label || inputId} className="form-dropdown" searchable={options.length >= 8} /></div>;
 }
 
 export function TwoFactorInput({ length = 6, onComplete }) {
