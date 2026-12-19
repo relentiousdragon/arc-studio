@@ -129,7 +129,7 @@ export class Logger {
     const timeStr = timestamp.split('T')[1].replace('Z', '');
     const metaStr = meta ? ` ${JSON.stringify(meta)}` : '';
 
-    if (this.writeConsole) {
+    if (this.writeConsole && cleanLevel !== 'TRACE') {
       console.log(`\x1b[90m[${timeStr}]\x1b[0m ${color}[${cleanLevel}]${reset} ${message}${metaStr}`);
     }
 
