@@ -238,6 +238,7 @@ export function MessageComponentsBuilder({
   templateValuePaths = [],
   onChange,
   allowMultipleRows = true,
+  fixedRowLabel = 'Controls',
   selectedComponentId = null,
   onSelectComponent = null,
   focusedRowId = null,
@@ -412,12 +413,12 @@ export function MessageComponentsBuilder({
             <section className="component-action-row" key={row.id} data-component-row-id={row.id}>
               <header className="component-action-row-header">
                 <div className="component-action-row-meta">
-                  <span className="component-row-badge">Row {rowIndex + 1}</span>
+                  <span className="component-row-badge">{allowMultipleRows ? `Row ${rowIndex + 1}` : fixedRowLabel}</span>
                   <span className="component-row-count">
                     {isSelectRow ? 'Select Menu' : `${row.components.length}/${maxControlsPerRow} controls`}
                   </span>
                 </div>
-                <div className="component-action-row-tools">
+                {allowMultipleRows && <div className="component-action-row-tools">
                   <button
                     type="button"
                     disabled={rowIndex === 0}
@@ -445,7 +446,7 @@ export function MessageComponentsBuilder({
                   >
                     <Trash2 size={13} />
                   </button>
-                </div>
+                </div>}
               </header>
 
               <div className="component-visual-row-track">
