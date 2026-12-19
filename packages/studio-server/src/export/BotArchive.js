@@ -79,6 +79,7 @@ export function buildBotArchive(graphs = [], projectVariables = [], pluginAdapte
   const requiredRuntimeModules = new Set(['builders.js', 'control_flow.js', 'data.js', 'logic.js', 'RegexConfiguration.js', 'RegexExecution.js']);
   const runtimeTypeGroups = [
     [['action_console_log', 'action_console_warn', 'action_console_error'], 'console_log.js'],
+    [['action_media_to_base64'], 'project_media.js'],
     [['action_http_download', 'action_web_fetch', 'action_web_retry'], 'network.js'],
     [['action_websocket_connect', 'action_websocket_send', 'action_websocket_close'], 'websocket.js'],
     [['action_web_server_start', 'action_web_server_route', 'action_web_server_response', 'action_web_server_static_file', 'action_web_server_stop_one', 'action_web_server_stop'], 'web_server.js'],
@@ -205,6 +206,9 @@ export function buildBotArchive(graphs = [], projectVariables = [], pluginAdapte
     : { name: `media/${asset.metadata.id}.bin`, data: asset.bytes });
   if (requiredRuntimeModules.has('network.js')) {
     entries.push({ name: 'src/engine/SafeHttpRequest.js', data: readText('src/engine/SafeHttpRequest.js') });
+  }
+  if (requiredRuntimeModules.has('project_media.js')) {
+    entries.push({ name: 'src/engine/ProjectMediaConstants.js', data: readText('src/engine/ProjectMediaConstants.js') });
   }
   if (requiredRuntimeModules.has('crypto.js')) {
     entries.push({ name: 'src/security/CryptoEngine.js', data: standaloneCryptoSource() });
