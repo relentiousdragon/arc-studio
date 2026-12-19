@@ -350,7 +350,8 @@ export function installNativeContextMenuBridge() {
 
       currentMenu = nativeMenu;
       setActive(true);
-      await nativeMenu.popup();
+      const { LogicalPosition } = await import('@tauri-apps/api/dpi');
+      await nativeMenu.popup(new LogicalPosition(position.x, position.y));
       if (id === requestId && !options.actionSelected && (options.isMacOS || options.isWindows)) dispatchSourceMenuDismissal();
       if (currentMenu === nativeMenu) currentMenu = null;
       try { await nativeMenu.close(); } catch {}
