@@ -23122,6 +23122,16 @@ a.embed-preview-title:hover {
   transition: filter .14s ease, transform .14s ease;
 }
 
+.discord-preview-component-wrap.is-select-menu {
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+.discord-preview-component-wrap.is-select-menu .discord-message-select {
+  width: 100%;
+}
+
 .discord-preview-component-wrap:hover {
   transform: translateY(-1px);
 }
@@ -26010,6 +26020,18 @@ body.is-resizing-dock .popup-modal-studio {
   text-transform: capitalize;
 }
 
+.v2-action-row-count {
+  display: inline-flex;
+  margin-left: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  background: var(--field);
+  font-size: 10px;
+  font-weight: 500;
+  text-transform: none;
+}
+
 .v2-block-card>header button {
   display: grid;
   place-items: center;
@@ -27248,7 +27270,12 @@ body.is-resizing-dock .popup-modal-studio {
 .studio-preview-block.is-action-row-block.is-selected,
 .discord-action-row.studio-preview-block.is-selected {
   outline-width: 1px;
-  outline-offset: 1px;
+  outline-offset: 0;
+}
+
+.studio-preview-block.is-action-row-block.is-interactive:hover,
+.discord-action-row.is-interactive:hover {
+  outline-offset: 0;
 }
 
 .studio-preview-block.is-drop-inside {
