@@ -64,20 +64,40 @@ export function buildDiscordComponentsV2(layout = [], renderText = (value) => va
       ...(item.type === 'channel_select' && Array.isArray(item.channelTypes) ? { channel_types: item.channelTypes.map(Number) } : {})
     };
   };
+  const buildMenuAction = (item) => {
+    const style = item.style == null ? 1 : (({ default: 1, danger: 2, link: 3 })[item.style] ?? item.style);
+    return {
+      type: 26,
+      style,
+      label: String(renderText(String(item.label || ''))),
+      ...(item.description ? { description: String(renderText(String(item.description))) } : {}),
+      ...(item.emoji ? { emoji: parseEmoji(renderText(String(item.emoji))) } : {}),
+      ...(style === 3 ? { url: String(renderText(String(item.url || ''))) } : { custom_id: String(renderText(String(item.customId || ''))) }),
+      ...(style !== 3 ? { disabled: Boolean(item.disabled) } : {})
+    };
+  };
+  const buildOverflowMenu = (menu) => ({
+    type: 25,
+    groups: (Array.isArray(menu.groups) ? menu.groups : []).map((group) => ({
+      ...(group.label ? { label: String(renderText(String(group.label))) } : {}),
+      components: (Array.isArray(group.components) ? group.components : []).map(buildMenuAction)
+    }))
+  });
   const buildAccessory = (accessory) => accessory?.type === 'button'
     ? buildButton(accessory)
     : accessory?.type === 'thumbnail' ? {
       type: 11,
       media: { url: String(renderText(String(accessory.url || ''))) },
       ...(accessory.description ? { description: String(renderText(String(accessory.description))) } : {}),
+      ...(accessory.size !== undefined && accessory.size !== null ? { size: Number(accessory.size) } : {}),
       ...(accessory.spoiler ? { spoiler: true } : {})
-    } : null;
+    } : accessory?.type === 'overflow_menu' ? buildOverflowMenu(accessory) : null;
   const buildItem = (item) => {
     if (!item || typeof item !== 'object') return null;
     if (item.type === 'text_display') return { type: 10, content: String(renderText(String(item.content || ''))) };
     if (item.type === 'separator') return { type: 14, divider: item.divider !== false, spacing: Number(item.spacing) === 2 ? 2 : 1 };
     if (item.type === 'action_row') {
-      const rowItems = (Array.isArray(item.components) ? item.components : []).map((child) => selectTypes[child?.type] ? buildSelect(child) : child?.type === 'button' ? buildButton(child) : { type: 0 });
+      const rowItems = (Array.isArray(item.components) ? item.components : []).map((child) => selectTypes[child?.type] ? buildSelect(child) : child?.type === 'button' ? buildButton(child) : child?.type === 'overflow_menu' ? buildOverflowMenu(child) : { type: 0 });
       const row = rowItems.length ? { type: 1, components: rowItems } : null;
       return row || null;
     }
@@ -104,6 +124,15 @@ export function buildDiscordComponentsV2(layout = [], renderText = (value) => va
       components: (Array.isArray(item.children) ? item.children : []).map((child) => buildItem(child)),
       ...(item.accentColor ? { accent_color: Math.max(0, Math.min(0xffffff, Number.parseInt(String(item.accentColor).replace(/^#/, ''), 16) || 0)) } : {}),
       ...(item.spoiler ? { spoiler: true } : {})
+    };
+    if (item.type === 'collapsible') return {
+      type: 24,
+      items: (Array.isArray(item.items) ? item.items : []).map((entry) => ({
+        label: String(renderText(String(entry.label || ''))),
+        ...(entry.description ? { description: String(renderText(String(entry.description))) } : {}),
+        ...(entry.expanded !== undefined ? { expanded: entry.expanded } : {}),
+        components: (Array.isArray(entry.components) ? entry.components : []).map((child) => buildItem(child)).filter(Boolean)
+      }))
     };
     return { type: 0 };
   };
@@ -134,11 +163,13 @@ export function validateDiscordComponentsV2(value) {
     try { return ['http:', 'https:'].includes(new URL(url).protocol); } catch { return false; }
   };
   const allowedByPlacement = {
-    root: new Set([1, 9, 10, 12, 13, 14, 17]),
-    container: new Set([1, 9, 10, 12, 13, 14]),
-    actionRow: new Set([2, 3, 5, 6, 7, 8]),
+    root: new Set([1, 9, 10, 12, 13, 14, 17, 24]),
+    container: new Set([1, 9, 10, 12, 13, 14, 24]),
+    actionRow: new Set([2, 3, 5, 6, 7, 8, 25]),
     sectionText: new Set([10]),
-    sectionAccessory: new Set([2, 11])
+    sectionAccessory: new Set([2, 11, 25]),
+    collapsibleItem: new Set([1, 9, 10, 12, 13, 14]),
+    menuActionItem: new Set([26])
   };
   const visit = (component, location = 'Component', placement = 'root') => {
     if (!component || typeof component !== 'object') { errors.push(`${location} is invalid.`); return; }
@@ -153,20 +184,62 @@ export function validateDiscordComponentsV2(value) {
       if (!validMediaUrl(component.media?.url)) errors.push(`${location} needs a valid HTTPS or attachment URL.`);
       if (String(component.media?.url || '').length > 2048) errors.push(`${location} URL exceeds 2,048 characters.`);
       if (String(component.description || '').length > 1024) errors.push(`${location} description exceeds 1,024 characters.`);
+      if (component.size !== undefined && ![0, 1, 2, 3, 4].includes(component.size)) errors.push(`${location} thumbnail size must be from 0 to 4.`);
     } else if (component.type === 9) {
       const children = Array.isArray(component.components) ? component.components : [];
       if (children.length < 1 || children.length > 3) errors.push(`${location} needs 1 to 3 text blocks.`);
       if (children.some((child) => child?.type !== 10)) errors.push(`${location} can contain only Text Display blocks.`);
-      if (![2, 11].includes(component.accessory?.type)) errors.push(`${location} needs a button or thumbnail accessory.`);
+      if (![2, 11, 25].includes(component.accessory?.type)) errors.push(`${location} needs a button, thumbnail, or overflow menu accessory.`);
       children.forEach((child, index) => visit(child, `${location}, text ${index + 1}`, 'sectionText'));
-      if (component.accessory?.type === 2 || component.accessory?.type === 11) visit(component.accessory, `${location} accessory`, 'sectionAccessory');
+      if ([2, 11, 25].includes(component.accessory?.type)) visit(component.accessory, `${location} accessory`, 'sectionAccessory');
     } else if (component.type === 17) {
       const children = Array.isArray(component.components) ? component.components : [];
       if (!children.length || children.length > 10) errors.push(`${location} needs 1 to 10 child blocks.`);
       children.forEach((child, index) => {
-        if (![1, 9, 10, 12, 13, 14].includes(child?.type)) errors.push(`${location}, block ${index + 1} is not supported inside a container.`);
+        if (![1, 9, 10, 12, 13, 14, 24].includes(child?.type)) errors.push(`${location}, block ${index + 1} is not supported inside a container.`);
         visit(child, `${location}, block ${index + 1}`, 'container');
       });
+    } else if (component.type === 24) {
+      const items = Array.isArray(component.items) ? component.items : [];
+      if (items.length < 1 || items.length > 10) errors.push(`${location} needs 1 to 10 collapsible items.`);
+      items.forEach((item, index) => {
+        const label = String(item?.label || '');
+        const description = String(item?.description || '');
+        if (!label.trim() || label.length > 100) errors.push(`${location}, item ${index + 1} label must be 1 to 100 characters.`);
+        if (description.length > 100) errors.push(`${location}, item ${index + 1} description exceeds 100 characters.`);
+        if (item?.expanded !== undefined && typeof item.expanded !== 'boolean') errors.push(`${location}, item ${index + 1} expanded value must be boolean.`);
+        const children = Array.isArray(item?.components) ? item.components : [];
+        if (!children.length) errors.push(`${location}, item ${index + 1} needs at least one child component.`);
+        children.forEach((child, childIndex) => {
+          visit(child, `${location}, item ${index + 1}, component ${childIndex + 1}`, 'collapsibleItem');
+        });
+      });
+    } else if (component.type === 25) {
+      const groups = Array.isArray(component.groups) ? component.groups : [];
+      const actionItems = groups.flatMap((group) => Array.isArray(group?.components) ? group.components : []);
+      if (groups.length < 1 || groups.length > 8) errors.push(`${location} needs 1 to 8 groups.`);
+      if (actionItems.length < 1 || actionItems.length > 8) errors.push(`${location} needs 1 to 8 menu action items in total.`);
+      groups.forEach((group, index) => {
+        const label = group?.label;
+        if (label !== undefined && (typeof label !== 'string' || !label.trim() || label.length > 80)) errors.push(`${location}, group ${index + 1} label must be 1 to 80 characters when provided.`);
+        const items = Array.isArray(group?.components) ? group.components : [];
+        if (!items.length) errors.push(`${location}, group ${index + 1} needs at least one menu action item.`);
+        items.forEach((item, itemIndex) => visit(item, `${location}, group ${index + 1}, item ${itemIndex + 1}`, 'menuActionItem'));
+      });
+    } else if (component.type === 26) {
+      if (![1, 2, 3].includes(component.style)) errors.push(`${location} uses an unsupported menu action style.`);
+      if (!String(component.label || '').trim() || String(component.label || '').length > 80) errors.push(`${location} label must be 1 to 80 characters.`);
+      if (String(component.description || '').length > 100) errors.push(`${location} description exceeds 100 characters.`);
+      if (component.style === 3) {
+        if (Object.hasOwn(component, 'custom_id')) errors.push(`${location} link items cannot have a custom ID.`);
+        if (!/^https?:\/\//i.test(String(component.url || ''))) errors.push(`${location} link item needs an HTTP or HTTPS URL.`);
+        if (String(component.url || '').length > 512) errors.push(`${location} link URL exceeds 512 characters.`);
+      } else {
+        if (Object.hasOwn(component, 'url')) errors.push(`${location} non-link items cannot have a URL.`);
+        addId(component);
+      }
+      if (String(component.custom_id || '').length > 100) errors.push(`${location} custom ID exceeds 100 characters.`);
+      if (component.disabled !== undefined && typeof component.disabled !== 'boolean') errors.push(`${location} disabled value must be boolean.`);
     } else if (component.type === 12) {
       const items = Array.isArray(component.items) ? component.items : [];
       attachmentCount += items.length;
@@ -223,7 +296,7 @@ export function validateDiscordComponentsV2(value) {
         && (!Array.isArray(component.channel_types) || component.channel_types.some((channelType) => !Number.isInteger(channelType)))) {
         errors.push(`${location} channel types must be an array of integers when provided.`);
       }
-    } else if (![1, 9, 10, 11, 12, 13, 14, 17].includes(component.type)) errors.push(`${location} uses an unsupported component type.`);
+    } else if (![1, 9, 10, 11, 12, 13, 14, 17, 24, 25, 26].includes(component.type)) errors.push(`${location} uses an unsupported component type.`);
   };
   root.forEach((component, index) => visit(component, `Block ${index + 1}`));
   if (count > 40) errors.push('A Components V2 message can contain at most 40 components, including nested components.');
@@ -263,6 +336,7 @@ export function buildDiscordModal(config, renderText = (value) => value) {
     if (description.length > 100) throw new Error('Modal field descriptions can be at most 100 characters.');
     const type = field.type || 'text';
     let component;
+    if (field.required !== undefined && typeof field.required !== 'boolean') throw new Error('Modal field required must be a boolean.');
     if (type === 'text') {
       const maxLength = Number(field.maxLength ?? 4000);
       const minLength = Number(field.minLength ?? 0);
@@ -283,6 +357,10 @@ export function buildDiscordModal(config, renderText = (value) => value) {
       component = { type: componentType, custom_id: fieldId, min_values: Math.min(maxValues, field.required === false ? Math.max(0, requestedMin) : Math.max(1, requestedMin)), max_values: maxValues, required: field.required !== false,
         ...(field.placeholder ? { placeholder: String(renderText(String(field.placeholder))).slice(0, 150) } : {}),
         ...(type === 'channel_select' && Array.isArray(field.channelTypes) ? { channel_types: field.channelTypes.map(Number).filter(Number.isInteger) } : {}) };
+    } else if (type === 'color_picker') {
+      const color = field.defaultColor == null || field.defaultColor === '' ? undefined : String(field.defaultColor).trim();
+      if (color !== undefined && !/^#?[0-9a-f]{6}$/i.test(color)) throw new Error('Color Picker default must be a six-digit RGB color.');
+      component = { type: 28, custom_id: fieldId, required: field.required !== false, ...(color !== undefined ? { default: Number.parseInt(color.replace(/^#/, ''), 16) } : {}) };
     } else if (type === 'checkbox') {
       component = { type: 23, custom_id: fieldId, ...(field.defaultChecked ? { default: true } : {}) };
     } else if (type === 'file_upload') {
@@ -322,7 +400,7 @@ export function validateDiscordModalPayload(modal) {
     const description = String(item?.description || '');
     const input = item?.component;
     const fieldId = String(input?.custom_id || '').trim();
-    if (item?.type !== 18 || !input || ![3, 4, 5, 6, 7, 8, 19, 21, 22, 23].includes(input.type)) errors.push(`Modal component ${index + 1} must be a Label or Text Display.`);
+    if (item?.type !== 18 || !input || ![3, 4, 5, 6, 7, 8, 19, 21, 22, 23, 28].includes(input.type)) errors.push(`Modal component ${index + 1} must be a Label or Text Display.`);
     if (!label || label.length > 45) errors.push(`Modal component ${index + 1} label must be 1 to 45 characters.`);
     if (description.length > 100) errors.push(`Modal component ${index + 1} description exceeds 100 characters.`);
     if (!fieldId || fieldId.length > 100 || ids.has(fieldId)) errors.push(`Modal component ${index + 1} needs a unique custom ID from 1 to 100 characters.`);
@@ -356,6 +434,10 @@ export function validateDiscordModalPayload(modal) {
       const minimum = Number(input.min_values ?? 1);
       const maximum = Number(input.max_values ?? 1);
       if (!Number.isInteger(minimum) || !Number.isInteger(maximum) || minimum < 0 || maximum < 1 || maximum > 10 || minimum > maximum) errors.push(`Modal file upload ${index + 1} supports 0 to 10 files.`);
+    }
+    if (input?.type === 28) {
+      if (input.required !== undefined && typeof input.required !== 'boolean') errors.push(`Modal Color Picker ${index + 1} required value must be boolean.`);
+      if (input.default !== undefined && (!Number.isInteger(input.default) || input.default < 0 || input.default > 0xffffff)) errors.push(`Modal Color Picker ${index + 1} default must be an RGB integer from 0 to 16777215.`);
     }
   }
   return [...new Set(errors)];
