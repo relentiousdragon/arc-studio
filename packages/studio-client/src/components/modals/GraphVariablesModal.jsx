@@ -32,7 +32,7 @@ const SYSTEM_MANAGED_IDS = [
   'project_var_bot_statistics'
 ];
 
-export function GraphVariablesModal({ isOpen, requestedView = 'variables', onClose, variables = [], projectVariables = [], mediaAssets = [], hasBotToken = false, onUploadMedia, onDownloadMedia, onDeleteMedia, onLoadMediaContent, onOpenTextAsset, onChange, onProjectChange, onSidebarResize, onOpenTextEditor, onRestoreSystemVariable, isSaving = false, presentation = 'modal', sidebarWidth = 320, canEdit = true, canEditProject = canEdit, canEditGraph = canEdit, activeScope: requestedScope = 'project', onScopeChange }) {
+export function GraphVariablesModal({ isOpen, requestedView = 'variables', requestedVariableFocus = null, onClose, variables = [], projectVariables = [], mediaAssets = [], hasBotToken = false, onUploadMedia, onDownloadMedia, onDeleteMedia, onLoadMediaContent, onOpenTextAsset, onChange, onProjectChange, onSidebarResize, onOpenTextEditor, onRestoreSystemVariable, onRequestConfirmation, isSaving = false, presentation = 'modal', sidebarWidth = 320, canEdit = true, canEditProject = canEdit, canEditGraph = canEdit, activeScope: requestedScope = 'project', onScopeChange }) {
   const [activeScope, setActiveScope] = useState(requestedScope);
   const [activeView, setActiveView] = useState('variables');
   const [name, setName] = useState('');
@@ -41,7 +41,6 @@ export function GraphVariablesModal({ isOpen, requestedView = 'variables', onClo
   const [secretEditIds, setSecretEditIds] = useState(() => new Set());
   const [secretDrafts, setSecretDrafts] = useState({});
   const [secretEditErrors, setSecretEditErrors] = useState({});
-  const [pendingSecretConversion, setPendingSecretConversion] = useState(null);
   const [jsonDrafts, setJsonDrafts] = useState({});
   const [invalidJsonIds, setInvalidJsonIds] = useState(() => new Set());
   const [nameError, setNameError] = useState('');
@@ -53,9 +52,43 @@ export function GraphVariablesModal({ isOpen, requestedView = 'variables', onClo
   const [restoringName, setRestoringName] = useState(null);
   const createRowRef = useRef(null);
   const systemMenuRef = useRef(null);
+  const handledVariableFocusRef = useRef('');
+  const secretConversionContextRef = useRef(null);
+  secretConversionContextRef.current = { variables, projectVariables, canEditProject, canEditGraph, onProjectChange, onChange };
+  const currentVariables = activeScope === 'project' ? projectVariables : variables;
+  const currentSearch = searchByScope[activeScope];
 
   useEffect(() => { setActiveScope(requestedScope === 'graph' ? 'graph' : 'project'); }, [requestedScope]);
   useEffect(() => { setActiveView(requestedView === 'media' ? 'media' : 'variables'); }, [requestedView]);
+
+  const variableFocusScope = requestedVariableFocus?.scope === 'graph' ? 'graph' : 'project';
+  const variableFocusKey = requestedVariableFocus?.id ? `${requestedVariableFocus.requestId || ''}:${variableFocusScope}:${requestedVariableFocus.id}` : '';
+  useEffect(() => {
+    if (!isOpen || !variableFocusKey || handledVariableFocusRef.current === variableFocusKey) return undefined;
+    handledVariableFocusRef.current = variableFocusKey;
+    setActiveView('variables');
+    setActiveScope(variableFocusScope);
+    onScopeChange?.(variableFocusScope);
+    setSearchByScope((current) => current[variableFocusScope] ? { ...current, [variableFocusScope]: '' } : current);
+    return undefined;
+  }, [isOpen, variableFocusKey, variableFocusScope, onScopeChange]);
+
+  useEffect(() => {
+    if (!isOpen || !variableFocusKey || activeScope !== variableFocusScope || activeView !== 'variables') return undefined;
+    let clearHighlightTimer = 0;
+    const frame = window.requestAnimationFrame(() => {
+      const row = Array.from(document.querySelectorAll('.variable-row[data-variable-id]'))
+        .find((item) => item.dataset.variableId === requestedVariableFocus.id);
+      if (!row) return;
+      row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      row.classList.add('is-library-focus-target');
+      clearHighlightTimer = window.setTimeout(() => row.classList.remove('is-library-focus-target'), 1500);
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(clearHighlightTimer);
+    };
+  }, [isOpen, variableFocusKey, variableFocusScope, activeScope, activeView, currentVariables, currentSearch, requestedVariableFocus?.id]);
 
   useEffect(() => {
     if (!systemMenuOpen) return undefined;
@@ -68,8 +101,6 @@ export function GraphVariablesModal({ isOpen, requestedView = 'variables', onClo
     return () => window.removeEventListener('pointerdown', handleOutsideClick);
   }, [systemMenuOpen]);
 
-  const currentVariables = activeScope === 'project' ? projectVariables : variables;
-  const currentSearch = searchByScope[activeScope];
   const filteredVariables = currentVariables.filter((variable) => `${variable.name || ''} ${variable.type || ''}`.toLowerCase().includes(currentSearch.trim().toLowerCase()));
   const changeVariables = activeScope === 'project' ? onProjectChange : onChange;
   const currentCanEdit = activeScope === 'project' ? canEditProject : canEditGraph;
@@ -151,21 +182,29 @@ export function GraphVariablesModal({ isOpen, requestedView = 'variables', onClo
     setSecretEditIds((current) => { const next = new Set(current); next.delete(variable.id); return next; });
   };
 
-  const confirmSecretConversion = () => {
-    if (!pendingSecretConversion) return;
-    const { id, scope } = pendingSecretConversion;
-    const variablesInScope = scope === 'project' ? projectVariables : variables;
+  const confirmSecretConversion = ({ id, scope }) => {
+    const current = secretConversionContextRef.current;
+    const variablesInScope = scope === 'project' ? current.projectVariables : current.variables;
     const variable = variablesInScope.find((item) => item.id === id);
-    const canEditScope = scope === 'project' ? canEditProject : canEditGraph;
-    if (!variable || variable.secret || variable.readOnly || !canEditScope) {
-      setPendingSecretConversion(null);
-      return;
-    }
-    const saveVariables = scope === 'project' ? onProjectChange : onChange;
+    const canEditScope = scope === 'project' ? current.canEditProject : current.canEditGraph;
+    if (!variable || variable.secret || variable.readOnly || !canEditScope) return;
+    const saveVariables = scope === 'project' ? current.onProjectChange : current.onChange;
     saveVariables?.(variablesInScope.map((item) => item.id === id
       ? { ...item, secret: true, secretValue: item.initialValue, initialValue: '••••••' }
       : item));
-    setPendingSecretConversion(null);
+  };
+
+  const requestSecretConversion = async (variable, scope) => {
+    const accepted = await onRequestConfirmation?.({
+      title: 'Make this variable a secret?',
+      subtitle: 'This change cannot be undone.',
+      message: `ARC Studio will encrypt the current value and replace the visible value with a mask. The secret cannot be viewed or changed back into a regular variable. You can replace it later with a new secret value.\n\nVariable: ${variable.name}`,
+      confirmText: 'Make secret',
+      cancelText: 'Cancel',
+      variant: 'danger',
+      icon: AlertTriangle
+    });
+    if (accepted) confirmSecretConversion({ id: variable.id, scope });
   };
 
   const content = <>
@@ -175,11 +214,11 @@ export function GraphVariablesModal({ isOpen, requestedView = 'variables', onClo
         const isSystemManaged = SYSTEM_MANAGED_IDS.includes(variable.id) || variable.systemManaged === true;
         const isNodeOwned = variable.nodeOwned === true;
         const isReadOnly = isSystemManaged || isNodeOwned || variable.readOnly === true;
-        return <div className={`variable-row ${activeScope === 'graph' ? 'is-graph-variable' : ''} ${isSystemManaged ? 'is-system-variable' : ''} ${isNodeOwned ? 'is-node-owned-variable' : ''}`} key={variable.id}>
+        return <div className={`variable-row ${activeScope === 'graph' ? 'is-graph-variable' : ''} ${isSystemManaged ? 'is-system-variable' : ''} ${isNodeOwned ? 'is-node-owned-variable' : ''}`} data-variable-id={variable.id} key={variable.id}>
         <input className={`variable-name ${nameDrafts[variable.id] !== undefined && !isValidVariableName(nameDrafts[variable.id], variable.type) ? 'is-invalid' : ''}`} value={nameDrafts[variable.id] ?? variable.name} maxLength={64} pattern="(?:[A-Za-z0-9]+(?:_+[A-Za-z0-9]+|-[A-Za-z0-9]+)*|DISCORD_APP_ID|APP_LATENCY|GATEWAY_LATENCY|BOT_UPTIME|BOT_STATISTICS)" disabled={!currentCanEdit || isReadOnly} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(event) => { const nextName = event.target.value.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64); setNameDrafts((current) => ({ ...current, [variable.id]: nextName })); const duplicate = currentVariables.some((item) => item.id !== variable.id && item.name?.toLowerCase() === nextName.toLowerCase()); if (isValidVariableName(nextName, variable.type) && !duplicate) { updateVariable(variable.id, { name: nextName }); setNameDrafts((current) => { const next = { ...current }; delete next[variable.id]; return next; }); } }} onBlur={() => setNameDrafts((current) => { const next = { ...current }; delete next[variable.id]; return next; })} aria-label={`${variable.name} variable name`} title={isNodeOwned ? 'Defined by a Create Variable node. Edit it on the graph.' : isSystemManaged ? 'Set automatically by ARC Studio.' : 'Start and end with a letter or number. Use letters, numbers, hyphens, or underscores inside.'} />
         <AnimatedDropdown value={variable.type} disabled={!currentCanEdit || isReadOnly || Boolean(variable.secret && variable.secretStored)} onChange={(nextType) => { setJsonDrafts((current) => { const next = { ...current }; delete next[variable.id]; return next; }); setNumberDrafts((current) => { const next = { ...current }; delete next[variable.id]; return next; }); setExpandedValueIds((current) => { const next = new Set(current); next.delete(variable.id); return next; }); setInvalidJsonIds((current) => { const next = new Set(current); next.delete(variable.id); return next; }); updateVariable(variable.id, { type: nextType, initialValue: defaultForType(nextType) }); }} ariaLabel={`${variable.name} variable type`} options={DISPLAY_VARIABLE_TYPES} className="variable-type-dropdown" />
         <div className={`variable-value-control ${variable.secret ? 'is-secret' : ''}`}>
-        {!isSystemManaged && !isNodeOwned && !variable.readOnly && <label className="variable-secret-toggle"><AnimatedCheckbox checked={Boolean(variable.secret)} disabled={!currentCanEdit || Boolean(variable.secret)} label={`Secret ${variable.name}`} onChange={(checked) => { if (checked) setPendingSecretConversion({ id: variable.id, name: variable.name, scope: activeScope }); }} /><span>Secret</span></label>}
+        {!isSystemManaged && !isNodeOwned && !variable.readOnly && <label className="variable-secret-toggle"><AnimatedCheckbox checked={Boolean(variable.secret)} disabled={!currentCanEdit || Boolean(variable.secret)} label={`Secret ${variable.name}`} onChange={(checked) => { if (checked) void requestSecretConversion(variable, activeScope); }} /><span>Secret</span></label>}
         {variable.readOnly
           ? <div className="variable-large-summary" title="Provided by a slash command attachment option"><span>Provided by a slash command attachment</span><span>Read only</span></div>
           : variable.secret
@@ -277,11 +316,6 @@ export function GraphVariablesModal({ isOpen, requestedView = 'variables', onClo
     </div>}
   </div>;
 
-  const secretConversionModal = <Modal isOpen={Boolean(pendingSecretConversion)} onClose={() => setPendingSecretConversion(null)} onConfirm={confirmSecretConversion} title="Make this variable a secret?" subtitle="This change cannot be undone." icon={AlertTriangle} footer={<><Button variant="secondary" onClick={() => setPendingSecretConversion(null)}>Cancel</Button><Button variant="danger" icon={AlertTriangle} onClick={confirmSecretConversion}>Make secret</Button></>}>
-    <p className="settings-danger-copy">ARC Studio will encrypt the current value and replace the visible value with a mask. The secret cannot be viewed or changed back into a regular variable. You can replace it later with a new secret value.</p>
-    {pendingSecretConversion?.name && <p className="settings-danger-copy">Variable: <strong>{pendingSecretConversion.name}</strong></p>}
-  </Modal>;
-
   if (presentation === 'sidebar') return <>{isOpen ? <aside className="graph-variables-sidebar" aria-label="Variables" style={{ '--arc-sidebar-width': `${sidebarWidth}px` }}>
     <SidebarResizeHandle width={sidebarWidth} defaultWidth={320} onResize={onSidebarResize} />
     <header className="graph-library-header">
@@ -300,8 +334,8 @@ export function GraphVariablesModal({ isOpen, requestedView = 'variables', onClo
       {isSaving && <div className="variable-save-progress" role="status" aria-label="Saving variables"><i /></div>}
       {activeView === 'media' ? <ProjectMediaPanel assets={mediaAssets} canEdit={canEditProject} onUpload={onUploadMedia} onDownload={onDownloadMedia} onDelete={onDeleteMedia} onLoadContent={onLoadMediaContent} onOpenText={onOpenTextAsset} /> : content}
     </div>
-  </aside> : null}{secretConversionModal}</>;
-  return <><Modal isOpen={isOpen} onClose={onClose} title="Variables" subtitle="Project values and media assets" icon={Braces} maxWidth="lg" headerMeta={systemVariablesControl}>{scopeTabs}{activeView === 'media' ? <ProjectMediaPanel assets={mediaAssets} canEdit={canEditProject} onUpload={onUploadMedia} onDownload={onDownloadMedia} onDelete={onDeleteMedia} onLoadContent={onLoadMediaContent} onOpenText={onOpenTextAsset} /> : content}</Modal>{secretConversionModal}</>;
+  </aside> : null}</>;
+  return <Modal isOpen={isOpen} onClose={onClose} title="Variables" subtitle="Project values and media assets" icon={Braces} maxWidth="lg" headerMeta={systemVariablesControl}>{scopeTabs}{activeView === 'media' ? <ProjectMediaPanel assets={mediaAssets} canEdit={canEditProject} onUpload={onUploadMedia} onDownload={onDownloadMedia} onDelete={onDeleteMedia} onLoadContent={onLoadMediaContent} onOpenText={onOpenTextAsset} /> : content}</Modal>;
 }
 
 function defaultForType(type) {
