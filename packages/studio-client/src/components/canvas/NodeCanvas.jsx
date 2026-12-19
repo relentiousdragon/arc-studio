@@ -17,6 +17,7 @@ import { Modal } from '../ui/Modal.jsx';
 import { Button } from '../ui/Button.jsx';
 import { DiscordTextField } from '../ui/DiscordTextField.jsx';
 import { CustomEmoji } from '../ui/CustomEmoji.jsx';
+import { ContextMenuSubmenu } from '../ui/ContextMenuSubmenu.jsx';
 import { playUiSound, unlockUiSounds } from '../../core/uiSounds.js';
 //
 const GRID_SIZE = 24;
@@ -42,10 +43,6 @@ const AUTO_REDUCED_GRAPH_WIRE_LIMIT = 10;
 const AUTO_GRAPH_WIRE_LIMIT = 20;
 const QUALITY_GRAPH_WIRE_LIMIT = 30;
 const FANOUT_WIRE_OPACITIES = [0.48, 0.62, 0.76];
-const truncateWarningMenuLabel = (label, maxLength = 56) => {
-  const characters = Array.from(label);
-  return characters.length > maxLength ? `${characters.slice(0, maxLength - 1).join('')}…` : label;
-};
 const CANVAS_SCROLLABLE_SELECTOR = 'textarea, .canvas-tag-group-members, .canvas-timeline-list, .node-attachment-list, .embed-config, .embed-node-builder, .property-suggest-menu, .attachment-url-suggestions, [data-canvas-scroll]';
 const NODE_CULL_OVERSCAN_MIN = 520;
 const NODE_CULL_OVERSCAN_MAX = 1120;
@@ -55,6 +52,29 @@ const SPATIAL_MAX_CELLS_PER_ITEM = 128;
 const SPATIAL_MAX_QUERY_CELLS = 16384;
 const SPATIAL_NODE_HEIGHT = 1800;
 const EMPTY_NODE_CONNECTIONS = Object.freeze({ incoming: [], outgoing: [], incident: [] });
+function GraphWarningsMenu({ currentWarnings, ignoredWarnings, onSetGraphWarningIgnored }) {
+  const warningAction = (item, ignored) => (
+    <button
+      key={`${ignored ? 'restore' : 'ignore'}-${item.nodeId}-${item.message}`}
+      type="button"
+      role="menuitem"
+      aria-label={`${ignored ? 'Show warning' : 'Ignore warning'}: ${item.message}`}
+      title={item.message}
+      onClick={() => {
+        onSetGraphWarningIgnored?.(item, !ignored);
+      }}
+    >
+      <span className="context-menu-submenu-action">{ignored ? 'Show' : 'Ignore'}</span>
+      <span className="context-menu-submenu-message">{item.message}</span>
+    </button>
+  );
+
+  return <>
+      {currentWarnings.map((item) => warningAction(item, false))}
+      {ignoredWarnings.map((item) => warningAction(item, true))}
+  </>;
+}
+
 const getCanvasCullInsets = (normalOverscanPixels, zoom, isZooming, zoomBuffer = ZOOM_CULL_BUFFER) => {
   const overscanPixels = normalOverscanPixels;
   const zoomBufferPixels = isZooming ? zoomBuffer : 0;
@@ -5847,12 +5867,20 @@ const previewOutput = (node, outputId, seen = new Set()) => {
             const currentWarnings = validationWarningItems.filter((item) => targetIds.includes(item.nodeId));
             const ignoredWarnings = ignoredWarningItems.filter((item) => targetIds.includes(item.nodeId));
             if (!currentWarnings.length && !ignoredWarnings.length) return null;
-            return <>
-              <div className="context-menu-heading" data-native-submenu>Graph warnings</div>
-              {currentWarnings.map((item) => <button key={`ignore-${item.nodeId}-${item.message}`} role="menuitem" title={item.message} onClick={() => { onSetGraphWarningIgnored?.(item, true); setContextMenu(null); }}><span className="context-menu-item-label">{truncateWarningMenuLabel(`Ignore warning · ${item.message}`)}</span></button>)}
-              {ignoredWarnings.map((item) => <button key={`restore-${item.nodeId}-${item.message}`} role="menuitem" title={item.message} onClick={() => { onSetGraphWarningIgnored?.(item, false); setContextMenu(null); }}><span className="context-menu-item-label">{truncateWarningMenuLabel(`Show warning · ${item.message}`)}</span></button>)}
-              <span hidden data-native-submenu-end aria-hidden="true" />
-            </>;
+            return <ContextMenuSubmenu
+              label="Graph warnings"
+              separatorAfter
+              keepOpenOnSelect={currentWarnings.length + ignoredWarnings.length > 2}
+              scrollable
+              onClose={() => setContextMenu(null)}
+              uiScale={uiScale}
+            >
+              <GraphWarningsMenu
+                currentWarnings={currentWarnings}
+                ignoredWarnings={ignoredWarnings}
+                onSetGraphWarningIgnored={onSetGraphWarningIgnored}
+              />
+            </ContextMenuSubmenu>;
           })()}
           <button role="menuitem" disabled={isLocked || contextMenu.nodeIds?.some(isNodeBeingMovedByOther)} onClick={() => { onRequestCreateTagGroup?.(contextMenu.nodeIds); setContextMenu(null); }}>Create color section… <span className="context-shortcut"><kbd>Shift</kbd><kbd>G</kbd></span></button>
           {(() => {
