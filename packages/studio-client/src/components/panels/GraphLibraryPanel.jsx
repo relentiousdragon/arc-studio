@@ -909,7 +909,7 @@ export function GraphLibraryPanel({
           const payload = variableDragPayload(variable);
           return <button className={`graph-library-entry graph-library-variable ${selected ? 'is-multi-selected' : ''}`} key={variable.id} draggable={!desktopMode} onPointerDown={(event) => beginPointerDrag(event, payload)} onClickCapture={suppressClickAfterDrag} onDragStart={(event) => startNodeDrag(event, payload)} onDragEnd={finishNodeDrag} onClick={(event) => {
             if (event.metaKey || event.ctrlKey) { setSelectedVariableIds((current) => current.includes(variable.id) ? current.filter((id) => id !== variable.id) : [...current, variable.id]); return; }
-            setSelectedVariableIds([]); onManageVariables?.();
+            setSelectedVariableIds([]); onManageVariables?.(variable);
           }} title={`Drag to canvas to add Get Variable · ${variable.name || 'Untitled variable'}${selected ? ' · Drag to add selected variables' : ''}`} aria-pressed={selected}><Braces size={13} /><span>{variable.name || 'Untitled variable'}</span><small>{variable.type || 'string'}</small></button>;
         })}
         {!filteredVariables.length && <div className="graph-library-empty">{graphVariables.length ? 'No matching variables' : 'No graph variables'}</div>}
