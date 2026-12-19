@@ -96,6 +96,7 @@ export function PopupModalStudioView({
   graphVariables = [],
   templateValuePaths = [],
   desktopMode = false,
+  readOnly = false,
   requestConfirmation,
   onDraftChange,
   onApply,
@@ -144,6 +145,7 @@ export function PopupModalStudioView({
   const hasChanges = JSON.stringify({ name, modal }) !== initialDraft.current;
   const requestNativeDiscard = useStudioDiscardConfirmation({ desktopMode, requestConfirmation, title: 'Discard modal edits?', subtitle: isAssetMode ? 'Your changes have not been saved.' : 'Your changes have not been applied to the graph.', message: isAssetMode ? 'Save the modal to keep these edits in your library.' : 'Apply the modal to keep these edits in this graph.', onClose });
   const saveAsset = async (targetName = name, targetModal = modal) => {
+    if (readOnly) return;
     if (onSaveAsset) {
       await onSaveAsset(targetName, structuredClone(targetModal));
       if (isAssetMode) initialDraft.current = JSON.stringify({ name: targetName, modal: targetModal });
@@ -178,6 +180,7 @@ export function PopupModalStudioView({
     }
   };
   const importModal = async (file, routeToNewTab = false) => {
+    if (readOnly) return;
     try {
       if (!String(file.name || '').toLowerCase().endsWith('.asset.arc')) throw new Error('Choose an ARC asset file ending in .asset.arc.');
       if (file.size > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error('This asset exceeds the 140 MiB import limit.');
@@ -193,12 +196,13 @@ export function PopupModalStudioView({
     }
   };
   useEffect(() => {
-    if (!pendingImportFile || processedPendingImportRef.current === pendingImportFile) return;
+    if (readOnly || !pendingImportFile || processedPendingImportRef.current === pendingImportFile) return;
     processedPendingImportRef.current = pendingImportFile;
     void importModal(pendingImportFile);
     onPendingImportFileHandled?.();
-  }, [pendingImportFile]);
+  }, [pendingImportFile, readOnly]);
   const confirmModalImport = async () => {
+    if (readOnly) return;
     const pending = pendingAssetImport;
     if (!pending) return;
     setPendingAssetImport(null);
@@ -213,11 +217,13 @@ export function PopupModalStudioView({
     } finally { onImportResolved?.(); }
   };
   const handleAssetDragOver = (event) => {
+    if (readOnly) return;
     if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
   };
   const handleAssetDrop = (event) => {
+    if (readOnly) return;
     if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
     event.preventDefault();
     event.stopPropagation();
@@ -245,6 +251,7 @@ export function PopupModalStudioView({
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         event.stopPropagation();
+        if (readOnly) return;
         if (issue) return;
         if (isAssetMode) {
           void saveAsset();
@@ -255,7 +262,7 @@ export function PopupModalStudioView({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [issue, isAssetMode, modal, name, onApply, onSaveAsset]);
+  }, [issue, isAssetMode, modal, name, onApply, onSaveAsset, readOnly]);
 
   return <section className="popup-modal-studio" aria-label="Popup Modal Builder" onFocusCapture={rememberFieldFocus} onSelectCapture={rememberFieldFocus} onDragOverCapture={handleAssetDragOver} onDropCapture={handleAssetDrop}>
     <header className="popup-modal-studio-header">
@@ -267,6 +274,7 @@ export function PopupModalStudioView({
             <i>/</i>
             <input
               value={name}
+              disabled={readOnly}
               onChange={(event) => {
                 const nextName = event.target.value;
                 setName(nextName);
@@ -284,19 +292,19 @@ export function PopupModalStudioView({
           </>
         )}
       </div>
-      <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importModal(file, true); event.target.value = ''; }} />
+      <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden disabled={readOnly} onChange={(event) => { const file = event.target.files?.[0]; if (file) importModal(file, true); event.target.value = ''; }} />
       <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-      <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Import popup modal asset" onClick={() => assetFileInputRef.current?.click()} title="Import a popup modal asset"><Upload size={16} /></button>
+      <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Import popup modal asset" onClick={() => assetFileInputRef.current?.click()} title="Import a popup modal asset" disabled={readOnly}><Upload size={16} /></button>
       <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Export popup modal asset" onClick={exportModal} title="Export this popup modal"><Download size={16} /></button>
       {isAssetMode ? (
-        <button type="button" className="embed-studio-save" disabled={Boolean(issue)} onClick={() => { void saveAsset(); }}><Save size={15} /><span>Save to library</span></button>
+        <button type="button" className="embed-studio-save" disabled={Boolean(issue) || readOnly} onClick={() => { void saveAsset(); }}><Save size={15} /><span>Save to library</span></button>
       ) : (
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           {onSaveAsset && (
             <button
               type="button"
               className="embed-studio-secondary"
-              disabled={Boolean(issue)}
+              disabled={Boolean(issue) || readOnly}
               onClick={() => {
                 setLibrarySaveName(modal?.title || 'Untitled modal');
                 setSaveToLibraryOpen(true);
@@ -307,7 +315,7 @@ export function PopupModalStudioView({
               <span>Save to library</span>
             </button>
           )}
-          <button type="button" className="embed-studio-save" disabled={Boolean(issue)} onClick={() => onApply?.(structuredClone(modal))}><Check size={15} /><span>Apply to node</span></button>
+          <button type="button" className="embed-studio-save" disabled={Boolean(issue) || readOnly} onClick={() => onApply?.(structuredClone(modal))}><Check size={15} /><span>Apply to node</span></button>
         </div>
       )}
       </div>
@@ -315,7 +323,7 @@ export function PopupModalStudioView({
     <div className="popup-modal-studio-body">
       <div className="popup-modal-studio-editor">
         <div className="popup-modal-studio-section-heading"><div><strong>Modal configuration</strong><span>Set the form and its submitted field IDs.</span></div><span>{fields.length}/5 fields</span></div>
-        <div ref={editorScrollRef} className="popup-modal-studio-editor-scroll" tabIndex={0} aria-label="Popup modal configuration fields" onScroll={(event) => { viewStateRef.current.scrollTop = event.currentTarget.scrollTop; onViewStateChange?.({ ...viewStateRef.current }); }}><ModalNodeBuilder value={modal} graphVariables={graphVariables} templateValuePaths={templateValuePaths} onChange={onDraftChange} />{issue && <p className="popup-modal-studio-error" role="alert">{issue}</p>}</div>
+        <div ref={editorScrollRef} className="popup-modal-studio-editor-scroll" tabIndex={0} aria-label="Popup modal configuration fields" inert={readOnly ? '' : undefined} onScroll={(event) => { viewStateRef.current.scrollTop = event.currentTarget.scrollTop; onViewStateChange?.({ ...viewStateRef.current }); }}><ModalNodeBuilder value={modal} graphVariables={graphVariables} templateValuePaths={templateValuePaths} onChange={onDraftChange} />{issue && <p className="popup-modal-studio-error" role="alert">{issue}</p>}</div>
       </div>
       <aside className={`popup-modal-studio-preview ${previewTheme === 'light' ? 'is-discord-light' : ''}`} aria-label="Live modal preview">
         <div className="popup-modal-studio-preview-heading">
@@ -351,7 +359,7 @@ export function PopupModalStudioView({
       subtitle="Save this modal configuration as a reusable library asset."
       footer={<>
         <Button variant="secondary" onClick={() => setSaveToLibraryOpen(false)}>Cancel</Button>
-        <Button variant="primary" onClick={() => {
+        <Button variant="primary" disabled={readOnly} onClick={() => {
           void saveAsset(librarySaveName.trim() || 'Untitled modal', modal);
           setSaveToLibraryOpen(false);
         }}>Save to library</Button>
@@ -361,6 +369,7 @@ export function PopupModalStudioView({
         <span>Modal asset name</span>
         <input
           value={librarySaveName}
+          disabled={readOnly}
           onChange={(event) => setLibrarySaveName(event.target.value)}
           maxLength={64}
           autoFocus
