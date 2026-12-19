@@ -9,7 +9,7 @@ const GUILD_NODE_TYPES = new Set([
   'action_create_thread', 'action_start_thread_from_message',
   'action_create_channel', 'action_edit_channel', 'action_delete_channel',
   'action_create_role', 'action_member_role', 'action_moderate_member',
-  'action_set_nickname', 'action_modify_server_profile', 'action_manage_guild_security',
+  'action_set_nickname', 'action_modify_server_profile', 'action_modify_guild_appearance', 'action_manage_guild_security',
   'action_voice_channel_status', 'action_voice_state'
 ]);
 //
@@ -574,6 +574,33 @@ export async function executeDiscordGuildNode(node, {
             if (updatedMember.banner) setOutput('banner_url', `https://cdn.discordapp.com/guilds/${guildId}/users/@me/banners/${updatedMember.banner}.png`);
           }
           log(`[Server Profile] Updated bot server profile in guild ${guildId}`);
+          return true;
+        } else if (node.type === 'action_modify_guild_appearance') {
+          const guildId = String(resolveInput('guild_id', node.data?.guild_id || '')).trim();
+          if (!guildId) throw new Error('Change Server Appearance requires a Server ID.');
+          if (typeof rest?.modifyGuild !== 'function') throw new Error('Change Server Appearance requires a Discord REST client with server modification support.');
+
+          const iconInput = resolveInput('icon', node.data?.icon);
+          const bannerInput = resolveInput('banner', node.data?.banner);
+          const clearIcon = Boolean(resolveInput('clear_icon', node.data?.clear_icon ?? false));
+          const clearBanner = Boolean(resolveInput('clear_banner', node.data?.clear_banner ?? false));
+          const reason = String(resolveInput('reason', node.data?.reason || '')).trim().slice(0, 512);
+          const changes = {};
+          if (clearIcon) changes.icon = null;
+          else if (iconInput && String(iconInput).trim()) changes.icon = await resolveImageInputToDataUri(iconInput, resolveFiles);
+          if (clearBanner) changes.banner = null;
+          else if (bannerInput && String(bannerInput).trim()) changes.banner = await resolveImageInputToDataUri(bannerInput, resolveFiles);
+          if (!Object.keys(changes).length) throw new Error('Choose a server icon or banner to change, or select a clear option.');
+
+          const updatedGuild = await rest.modifyGuild(guildId, changes, reason);
+          if (!updatedGuild || typeof updatedGuild !== 'object' || Array.isArray(updatedGuild)) {
+            throw new Error('Discord did not return an updated server object.');
+          }
+          setOutput('server', updatedGuild);
+          setOutput('icon', updatedGuild.icon || '');
+          setOutput('banner', updatedGuild.banner || '');
+          setOutput('success', true);
+          log(`[Change Server Appearance] Updated icon or banner for server ${guildId}`);
           return true;
         } else if (node.type === 'action_manage_guild_security') {
           const guildId = String(resolveInput('guild_id', node.data?.guild_id || '')).trim();
