@@ -104,6 +104,7 @@ const liveCollaborationActions = new Map();
 const liveGraphChatBubbles = new Map();
 const liveCanvasArrows = new Map();
 const liveCollaborationStudioDrafts = new Map();
+const liveCollaborationStudioLocks = new Map();
 const liveNoteEditLocks = new Map();
 const liveNodeMoveLocks = new Map();
 const recentProjectGraphUse = new Map();
@@ -276,6 +277,7 @@ function clearDeletedGraphCollaboration(projectId, graphId) {
   }
   liveGraphStates.delete(key);
   liveCollaborationStudioDrafts.delete(room);
+  liveCollaborationStudioLocks.delete(room);
   const locks = liveNoteEditLocks.get(room);
   if (locks) for (const lock of locks.values()) clearTimeout(lock.timer);
   liveNoteEditLocks.delete(room);
@@ -1020,6 +1022,10 @@ wss.on('connection', (ws, request) => {
         if (nextRoomKey) {
           const room = liveCollaborationActions.get(nextRoomKey);
           if (room) for (const action of room.values()) ws.send(JSON.stringify({ type: 'COLLAB_ACTION_UPDATED', payload: action }));
+          ws.send(JSON.stringify({
+            type: 'STUDIO_LOCKS_UPDATED',
+            payload: { projectId, graphId, locks: [...(liveCollaborationStudioLocks.get(nextRoomKey)?.values() || [])] }
+          }));
           ws.send(JSON.stringify({ type: 'NOTE_EDIT_LOCKS_UPDATED', payload: { projectId, graphId, locks: noteLockSnapshot(nextRoomKey) } }));
           ws.send(JSON.stringify({ type: 'NODE_MOVE_LOCKS_UPDATED', payload: { projectId, graphId, locks: nodeMoveLockSnapshot(nextRoomKey) } }));
           sendGraphChatSnapshot(ws, nextRoomKey);
@@ -1417,6 +1423,65 @@ wss.on('connection', (ws, request) => {
           clientActionId: typeof payload.clientActionId === 'string' ? payload.clientActionId.slice(0, 120) : ''
         };
         sendToCollaborationRoom(roomKey, { type: 'CANVAS_ARROW_UPDATED', payload: entry.arrow });
+      } else if (msg.type === 'STUDIO_LOCK_SET') {
+        const roomKey = ws.arcRoomKey;
+        const permissions = ws.arcUser?.permissions || [];
+        const studioId = msg.studioId;
+        const studioType = msg.studioType;
+        const projectId = typeof msg.projectId === 'string' ? msg.projectId : '';
+        const graphId = typeof msg.graphId === 'string' ? msg.graphId : '';
+        const reply = (type, payload) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type, payload }));
+        };
+        if (!roomKey || !ws.arcPresence || projectId !== ws.arcPresence.projectId || graphId !== ws.arcPresence.graphId) return;
+        const roomLocks = liveCollaborationStudioLocks.get(roomKey);
+        const currentLock = roomLocks?.get(studioId);
+        if (typeof studioId !== 'string' || !studioId.length || studioId.length > 240
+          || !['embed', 'text', 'arguments', 'popup-modal'].includes(studioType) || typeof msg.locked !== 'boolean') {
+          reply('STUDIO_LOCK_REJECTED', { projectId, graphId, studioId: typeof studioId === 'string' ? studioId : '', lock: currentLock || null, message: 'This studio lock request is invalid.' });
+          return;
+        }
+        if (ws.arcManager?.deletedGraphIds?.has(graphId)) return;
+        if (!permissions.includes('*') && !permissions.includes('graphs:write')) {
+          reply('STUDIO_LOCK_REJECTED', { projectId, graphId, studioId, lock: currentLock || null, message: 'You do not have permission to change this studio lock.' });
+          return;
+        }
+        const now = Date.now();
+        if (!ws.arcStudioLockRate || now - ws.arcStudioLockRate.windowAt >= 1000) ws.arcStudioLockRate = { windowAt: now, count: 0 };
+        if (++ws.arcStudioLockRate.count > 20) {
+          reply('STUDIO_LOCK_REJECTED', { projectId, graphId, studioId, lock: currentLock || null, message: 'Too many studio lock changes. Try again shortly.' });
+          return;
+        }
+        const lock = msg.locked ? {
+          projectId,
+          graphId,
+          studioId,
+          studioType,
+          locked: true,
+          userId: ws.arcUser.id,
+          username: ws.arcUser.username,
+          updatedAt: now,
+          revision: nextCollaborationActionRevision()
+        } : {
+          projectId,
+          graphId,
+          studioId,
+          studioType,
+          locked: false,
+          userId: ws.arcUser.id,
+          username: ws.arcUser.username,
+          updatedAt: now,
+          revision: nextCollaborationActionRevision()
+        };
+        if (msg.locked) {
+          const locks = liveCollaborationStudioLocks.get(roomKey) || new Map();
+          locks.set(studioId, lock);
+          liveCollaborationStudioLocks.set(roomKey, locks);
+        } else {
+          roomLocks?.delete(studioId);
+          if (roomLocks && !roomLocks.size) liveCollaborationStudioLocks.delete(roomKey);
+        }
+        sendToCollaborationRoom(roomKey, { type: 'STUDIO_LOCK_UPDATED', payload: lock });
       } else if (msg.type === 'COLLAB_ACTION') {
         const roomKey = ws.arcRoomKey;
         const action = msg.action;
@@ -1427,6 +1492,16 @@ wss.on('connection', (ws, request) => {
         const now = Date.now();
         const kind = action.kind;
         if (!['cursor', 'selection', 'node-drag', 'note-drag', 'wire-drag', 'arrow-drag', 'library-drag', 'navigation', 'node-edit', 'studio-focus', 'studio-draft', 'studio-cursor', 'idle'].includes(kind)) return;
+        if (kind === 'studio-draft' && typeof action.studioId === 'string') {
+          const lock = liveCollaborationStudioLocks.get(roomKey)?.get(action.studioId);
+          if (lock?.locked) {
+            ws.send(JSON.stringify({
+              type: 'STUDIO_DRAFT_REJECTED',
+              payload: { projectId: ws.arcPresence.projectId, graphId: ws.arcPresence.graphId, studioId: action.studioId, lock, message: `${lock.username || 'A collaborator'} locked this studio.` }
+            }));
+            return;
+          }
+        }
         if (!ws.arcActionRates || now - ws.arcActionRates.windowAt >= 1000) ws.arcActionRates = { windowAt: now, counts: Object.create(null) };
         const rateGroup = kind === 'studio-draft' ? 'studio-draft' : ['cursor', 'selection', 'node-drag', 'note-drag', 'wire-drag', 'arrow-drag', 'library-drag'].includes(kind) ? 'canvas' : 'other';
         ws.arcActionRates.counts[rateGroup] = (ws.arcActionRates.counts[rateGroup] || 0) + 1;
