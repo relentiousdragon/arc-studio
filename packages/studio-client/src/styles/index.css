@@ -1855,6 +1855,24 @@ html[data-arc-macos-fullscreen="true"] .app-root.is-macos .brand-lockup.is-colla
   position: relative;
 }
 
+.topbar-lock-button {
+  position: relative;
+}
+
+.topbar-lock-shared-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: grid;
+  width: 13px;
+  height: 13px;
+  place-items: center;
+  border: 1px solid var(--chrome);
+  border-radius: 50%;
+  color: var(--accent-strong);
+  background: var(--panel);
+}
+
 .update-indicator-dot {
   display: inline-block;
   width: 7px;
@@ -9254,6 +9272,21 @@ body.is-resizing-sidebar .slash-command-studio {
   color: var(--warning);
   background: var(--chrome);
   font-size: calc((10px) * var(--arc-font-scale, 1));
+}
+
+.canvas-lock-state.is-shared {
+  border-color: color-mix(in srgb, var(--accent-strong) 38%, var(--line));
+  color: var(--accent-strong);
+}
+
+.lock-context-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px 6px;
+  color: var(--accent-strong);
+  font-size: calc((9px) * var(--arc-font-scale, 1));
+  font-weight: 600;
 }
 
 /* Bottom control dock */
