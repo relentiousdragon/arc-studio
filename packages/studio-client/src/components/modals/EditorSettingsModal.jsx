@@ -38,6 +38,7 @@ const shortcutActions = [
   ['renameNode', 'Rename selected node'],
   ['reloadStudio', 'Reload ARC Studio'],
   ['toggleConsole', 'Toggle server console'],
+  ['toggleEditorLock', 'Toggle active tab lock'],
   ['togglePreviewMode', 'Toggle interactive preview'],
   ['addNode', 'Add node'],
   ['arrangeNodes', 'Arrange nodes'],
@@ -138,6 +139,7 @@ export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSetting
   const update = (key, value) => onUpdateSettings({ ...settings, [key]: value });
   const shortcuts = { ...DEFAULT_SHORTCUTS, redo: getDefaultShortcut('redo', platform), ...(settings.shortcuts || {}) };
   if (!Object.prototype.hasOwnProperty.call(settings.shortcuts || {}, 'redo') || settings.shortcuts.redo === DEFAULT_SHORTCUTS.redo) shortcuts.redo = getDefaultShortcut('redo', platform);
+  if (!Object.prototype.hasOwnProperty.call(settings.shortcuts || {}, 'toggleEditorLock') || settings.shortcuts.toggleEditorLock === DEFAULT_SHORTCUTS.toggleEditorLock) shortcuts.toggleEditorLock = getDefaultShortcut('toggleEditorLock', platform);
   const themeCredit = customTheme?.credit;
   const themeCreditText = themeCredit?.text?.trim() || 'Custom Theme Active';
   const themeCreditUrl = themeCredit?.text?.trim() && themeCredit.linkEnabled ? validateThemeCreditUrl(themeCredit.url || '') : '';
@@ -597,7 +599,7 @@ export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSetting
       <div className="settings-shortcut-gesture"><strong>Collaborative arrows</strong><span>Hold {platform === 'macos' ? 'Option' : 'Alt'} and Shift, then drag on the canvas. Arrows fade after 10 seconds unless you keep them.</span></div>
       <div className="settings-shortcut-gesture"><strong>Colored sections</strong><span>Hold {platform === 'macos' ? 'Option' : 'Alt'} and drag a node to move it between sections. It stays grouped while inside; drag it fully outside to remove it. The section won’t stretch to follow the node.</span></div>
       {shortcutCaptureError && <p className="field-error" role="alert">{shortcutCaptureError}</p>}
-      <div className="settings-shortcut-actions"><small>Shortcuts are saved on this device. Press Esc while recording to cancel.</small><Button variant="secondary" onClick={() => update('shortcuts', { ...DEFAULT_SHORTCUTS, redo: getDefaultShortcut('redo', platform) })}>Restore defaults</Button></div>
+      <div className="settings-shortcut-actions"><small>Shortcuts are saved on this device. Press Esc while recording to cancel.</small><Button variant="secondary" onClick={() => update('shortcuts', { ...DEFAULT_SHORTCUTS, redo: getDefaultShortcut('redo', platform), toggleEditorLock: getDefaultShortcut('toggleEditorLock', platform) })}>Restore defaults</Button></div>
     </div>}
 
     {activeTab === 'about' && <div className="settings-section settings-tab-content settings-about-content">
