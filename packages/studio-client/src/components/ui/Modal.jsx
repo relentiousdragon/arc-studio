@@ -1,8 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, X } from 'lucide-react';
 //
-export function Modal({ isOpen, onClose, onConfirm, title, subtitle, icon: Icon, iconClassName = '', headerMeta, children, footer, maxWidth, panelClassName = '', shake = false, showScrollCue = false, initialFocusRef = null, showCloseButton = true, nativeWindow = false, hideHeader = false }) {
+export function Modal({ isOpen, onClose, onConfirm, title, subtitle, icon: Icon, iconClassName = '', headerMeta, children, footer, maxWidth, panelClassName = '', shake = false, showScrollCue = false, initialFocusRef = null, showCloseButton = true, nativeWindow = false, hideHeader = false, id, themeScopeId }) {
+  const generatedId = useId();
+  const titleSlug = String(themeScopeId || title || 'dialog').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'dialog';
+  const dialogId = id || `arc-modal-${titleSlug}-${generatedId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const themeScope = themeScopeId && /^(?:modal|screen)\.[a-z0-9][a-z0-9-]{0,62}$/.test(themeScopeId)
+    ? themeScopeId
+    : `modal.${titleSlug}`;
   const dialogRef = useRef(null);
   const bodyRef = useRef(null);
   const [hasMoreContent, setHasMoreContent] = useState(false);
@@ -90,7 +96,7 @@ export function Modal({ isOpen, onClose, onConfirm, title, subtitle, icon: Icon,
 
   if (!isOpen) return null;
   const widthClass = String(maxWidth || '').includes('2xl') ? 'modal-wide' : String(maxWidth || '').includes('lg') ? 'modal-medium' : '';
-  const panel = <section ref={dialogRef} className={`modal-panel ${widthClass} ${panelClassName} ${nativeWindow ? 'is-native-window' : ''} ${shake ? 'is-shaking' : ''}`} role="dialog" aria-modal={nativeWindow ? 'false' : 'true'} aria-label={title} tabIndex={-1}>
+  const panel = <section id={dialogId} data-theme-scope={themeScope} ref={dialogRef} className={`modal-panel ${widthClass} ${panelClassName} ${nativeWindow ? 'is-native-window' : ''} ${shake ? 'is-shaking' : ''}`} role="dialog" aria-modal={nativeWindow ? 'false' : 'true'} aria-label={title} tabIndex={-1}>
       {!hideHeader && <header className="modal-header">
         {Icon && <div className={`modal-title-icon ${iconClassName}`}><Icon size={17} /></div>}
         <div className="modal-title-copy"><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
