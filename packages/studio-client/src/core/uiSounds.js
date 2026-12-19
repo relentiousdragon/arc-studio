@@ -120,13 +120,22 @@ function playSound(context, kind, profile) {
   playTone({ frequency: 440, delay: 0.075, duration: 0.16, volume: 0.008, partial: 0.1, filterFrequency: 3000 });
 }
 //
-export function playUiSound(kind = 'click') {
+export function getUiSoundProfileForEvent(profile, kind) {
+  const soundId = ['click', 'cut', 'success', 'error', 'warning'].includes(kind) ? kind : 'neutral';
+  const eventProfile = profile?.events?.[soundId] || profile?.events?.neutral || {};
+  const { events, ...sharedProfile } = profile || {};
+  return { ...sharedProfile, ...eventProfile };
+}
+
+export function playUiSound(kind = 'click', profileOverride = null) {
   if (!userActivatedAudio) return;
   const context = getAudioContext();
   if (!context) return;
-  const theme = typeof document === 'undefined' ? 'default' : document.documentElement.dataset.colorTheme;
-  const profile = getThemeSoundProfile(theme);
-  const play = () => playSound(context, kind, profile);
+  const themeRoot = typeof document === 'undefined' ? null : document.documentElement;
+  const theme = themeRoot?.dataset.colorTheme || 'default';
+  const profile = profileOverride || getThemeSoundProfile(theme, null, themeRoot);
+  const profileForSound = getUiSoundProfileForEvent(profile, kind);
+  const play = () => playSound(context, kind, profileForSound);
   if (context.state === 'suspended') context.resume().then(play).catch(() => {});
   else play();
 }
