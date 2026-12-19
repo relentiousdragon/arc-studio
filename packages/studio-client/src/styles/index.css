@@ -22711,6 +22711,45 @@ body.is-resizing-dock .discord-text-studio {
   background-color: transparent !important;
 }
 
+.embed-studio-preview.is-interactive-preview {
+  cursor: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.embed-studio-preview.is-interactive-preview .is-interactive {
+  cursor: auto;
+}
+
+.embed-studio-preview.is-interactive-preview .discord-message-content,
+.embed-studio-preview.is-interactive-preview .embed-preview-author,
+.embed-studio-preview.is-interactive-preview .embed-preview-title,
+.embed-studio-preview.is-interactive-preview .embed-preview-description,
+.embed-studio-preview.is-interactive-preview .embed-preview-field,
+.embed-studio-preview.is-interactive-preview .embed-preview-footer,
+.embed-studio-preview.is-interactive-preview .discord-v2-text,
+.embed-studio-preview.is-interactive-preview .discord-v2-section-copy {
+  cursor: text;
+}
+
+.embed-studio-preview.is-interactive-preview button,
+.embed-studio-preview.is-interactive-preview .discord-message-select,
+.embed-studio-preview.is-interactive-preview .discord-preview-select-popover,
+.embed-studio-preview.is-interactive-preview .discord-preview-select-item,
+.embed-studio-preview.is-interactive-preview button *,
+.embed-studio-preview.is-interactive-preview .discord-message-select *,
+.embed-studio-preview.is-interactive-preview .discord-preview-select-popover *,
+.embed-studio-preview.is-interactive-preview .discord-preview-select-item * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.discord-v2-overflow-menu.is-interactive-preview,
+.discord-v2-overflow-menu.is-interactive-preview * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .embed-studio-preview.is-interactive-preview .discord-preview-component-wrap:hover {
   transform: none;
 }
