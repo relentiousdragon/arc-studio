@@ -24,6 +24,7 @@ const MAX_ADAPTER_INSTALL_BYTES = 200 * 1024 * 1024;
 const MAX_ADAPTER_EXPORT_FILE_COUNT = 16;
 const MAX_ADAPTER_EXPORT_FILE_BYTES = 1024 * 1024;
 const MAX_ADAPTER_EXPORT_BYTES = 4 * 1024 * 1024;
+const PLUGIN_SOURCE_TIMEOUT_MS = 30_000;
 const LEGACY_MIN_ARC_VERSION = '2026.1.1.0';
 const pluginRepositoryRoot = process.env.ARC_PLUGINS_PATH?.trim()
   ? path.resolve(process.env.ARC_PLUGINS_PATH.trim())
@@ -627,7 +628,7 @@ function isDefaultRepository(repositoryUrl) {
 async function readJson(url, maxBytes) {
   const response = await fetch(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'ARC-Studio-Plugin-Store' },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(PLUGIN_SOURCE_TIMEOUT_MS),
     redirect: 'error'
   });
   if (!response.ok) throw new Error(`${new URL(url).hostname} returned ${response.status} while loading plugin data.`);
@@ -930,7 +931,7 @@ async function installRegistryEntry(entry, botManager, { autoUpdate = true, proj
   const repository = normalizeRepositoryUrl(entry.repositoryUrl);
   const response = await fetch(artifactUrl(repository, entry.commit, entry.path), {
     headers: { Accept: 'application/json', 'User-Agent': 'ARC-Studio-Plugin-Store' },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(PLUGIN_SOURCE_TIMEOUT_MS),
     redirect: 'error'
   });
   if (!response.ok) throw new Error(`${repository.provider === 'github' ? 'GitHub' : 'GitLab'} returned ${response.status} while downloading ${entry.name}.`);
@@ -960,7 +961,7 @@ async function installRemoteWasmAdapter(entry, manifestInput, repository, { inst
   const modulePath = `${path.posix.dirname(entry.path)}/${manifest.wasmArtifact}`;
   const response = await fetch(artifactUrl(repository, entry.commit, modulePath), {
     headers: { Accept: 'application/wasm, application/octet-stream', 'User-Agent': 'ARC-Studio-Plugin-Store' },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(PLUGIN_SOURCE_TIMEOUT_MS),
     redirect: 'error'
   });
   if (!response.ok) throw new Error(`${repository.provider === 'github' ? 'GitHub' : 'GitLab'} returned ${response.status} while downloading ${entry.name} module.`);
@@ -1051,7 +1052,7 @@ async function installRemoteHostAdapter(entry, manifest, repository, botManager,
   const runtimePath = `${path.posix.dirname(entry.path)}/${runtimeModule}`;
   const runtimeResponse = await fetch(artifactUrl(repository, entry.commit, runtimePath), {
     headers: { Accept: 'text/javascript', 'User-Agent': 'ARC-Studio-Plugin-Store' },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(PLUGIN_SOURCE_TIMEOUT_MS),
     redirect: 'error'
   });
   if (!runtimeResponse.ok) throw new Error(`${repository.provider === 'github' ? 'GitHub' : 'GitLab'} returned ${runtimeResponse.status} while downloading ${entry.name} runtime.`);
@@ -1067,7 +1068,7 @@ async function installRemoteHostAdapter(entry, manifest, repository, botManager,
     const filePath = `${path.posix.dirname(entry.path)}/${relativePath}`;
     const response = await fetch(artifactUrl(repository, entry.commit, filePath), {
       headers: { Accept: 'application/octet-stream', 'User-Agent': 'ARC-Studio-Plugin-Store' },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(PLUGIN_SOURCE_TIMEOUT_MS),
       redirect: 'error'
     });
     if (!response.ok) throw new Error(`${repository.provider === 'github' ? 'GitHub' : 'GitLab'} returned ${response.status} while downloading ${entry.name} export file.`);
@@ -1081,7 +1082,7 @@ async function installRemoteHostAdapter(entry, manifest, repository, botManager,
     const lockPath = `${path.posix.dirname(entry.path)}/package-lock.json`;
     const lockResponse = await fetch(artifactUrl(repository, entry.commit, lockPath), {
       headers: { Accept: 'application/json', 'User-Agent': 'ARC-Studio-Plugin-Store' },
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(PLUGIN_SOURCE_TIMEOUT_MS),
       redirect: 'error'
     });
     if (!lockResponse.ok) throw new Error(`${repository.provider === 'github' ? 'GitHub' : 'GitLab'} returned ${lockResponse.status} while downloading ${entry.name} dependency lockfile.`);
