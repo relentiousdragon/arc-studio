@@ -14,6 +14,7 @@ function createGuildHarness(type, data = {}, dependencies = {}) {
       isInputConnected: (pinId) => dependencies.connectedInputs?.includes(pinId) || false,
       rest: dependencies.rest || {},
       client: dependencies.client,
+      resolveFiles: dependencies.resolveFiles,
       setOutput: (pinId, value) => outputs.set(pinId, value),
       log: (message) => logs.push(message)
     })
@@ -105,6 +106,34 @@ test('guild runtime fetches member and role permission bitfields', async () => {
     assert.equal(node.outputs.get('success'), true);
     assert.deepEqual(calls.at(-1), [method, ...expectedArgs]);
   }
+});
+
+test('guild runtime updates the server icon and banner', async () => {
+  const calls = [];
+  const icon = 'data:image/png;base64,AA==';
+  const branding = createGuildHarness('action_modify_guild_appearance', {
+    guild_id: 'guild-1',
+    icon,
+    clear_banner: true,
+    reason: 'Refresh server branding'
+  }, {
+    rest: { modifyGuild: async (...args) => {
+      calls.push(args);
+      return { id: 'guild-1', icon: 'icon-hash', banner: null };
+    } }
+  });
+  assert.equal(isDiscordGuildNodeType('action_modify_guild_appearance'), true);
+  assert.equal(await branding.execute(), true);
+  assert.deepEqual(calls, [['guild-1', { icon, banner: null }, 'Refresh server branding']]);
+  assert.equal(branding.outputs.get('server').id, 'guild-1');
+  assert.equal(branding.outputs.get('icon'), 'icon-hash');
+  assert.equal(branding.outputs.get('banner'), '');
+  assert.equal(branding.outputs.get('success'), true);
+
+  const noChanges = createGuildHarness('action_modify_guild_appearance', { guild_id: 'guild-1' }, {
+    rest: { modifyGuild: async () => assert.fail('Empty branding changes must not reach REST.') }
+  });
+  await assert.rejects(noChanges.execute(), /Choose a server icon or banner to change/);
 });
 
 test('guild runtime creates channels and roles and applies role changes', async () => {
@@ -289,6 +318,37 @@ test('GraphRunner routes moderation errors through the failure execution output'
 
   assert.equal(result.error, null);
   assert.deepEqual(calls, [['channel-1', { content: 'Moderation failed' }]]);
+});
+
+test('GraphRunner executes the server appearance action', async () => {
+  const calls = [];
+  const graph = {
+    id: 'server-appearance',
+    nodes: [
+      { id: 'event', type: 'event_message_create' },
+      {
+        id: 'appearance',
+        type: 'action_modify_guild_appearance',
+        data: { guild_id: 'guild-1', icon: 'data:image/png;base64,AA==', clear_banner: true }
+      }
+    ],
+    connections: [
+      { sourceNodeId: 'event', sourcePinId: 'exec', targetNodeId: 'appearance', targetPinId: 'exec' }
+    ]
+  };
+  const result = await GraphRunner.execute(graph, 'MESSAGE_CREATE', {}, {
+    mock: true,
+    rest: {
+      modifyGuild: async (...args) => {
+        calls.push(args);
+        return { id: 'guild-1', icon: 'icon-hash', banner: null };
+      }
+    },
+    log: () => {}
+  });
+
+  assert.equal(result.error, null);
+  assert.deepEqual(calls, [['guild-1', { icon: 'data:image/png;base64,AA==', banner: null }, '']]);
 });
 
 test('guild runtime creates channels with numeric Discord types and per-type fields', async () => {
