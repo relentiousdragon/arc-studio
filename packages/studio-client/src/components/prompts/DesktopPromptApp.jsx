@@ -223,8 +223,8 @@ function DesktopSettingsPrompt({ prompt, complete, callParent }) {
   useEffect(() => {
     document.documentElement.dataset.theme = effectiveTheme;
     document.body.dataset.theme = effectiveTheme;
-    applyThemePreset(document.documentElement, colorTheme, effectiveTheme, prompt.releaseChannel || 'stable');
-  }, [colorTheme, effectiveTheme, prompt.releaseChannel]);
+    applyThemePreset(document.documentElement, colorTheme, effectiveTheme, prompt.releaseChannel || 'stable', settings.appIconTheme);
+  }, [colorTheme, effectiveTheme, prompt.releaseChannel, settings.appIconTheme]);
   const run = (action, value) => callParent(action, value);
   const checkForUpdates = async () => {
     if (checkingForUpdates) return;
@@ -242,12 +242,13 @@ function DesktopSettingsPrompt({ prompt, complete, callParent }) {
   };
   const uiScale = Number(settings.uiScale) || 100;
   const fontScale = Number(settings.fontScale) || 100;
-  return <div className="app-root" data-theme={effectiveTheme} data-color-theme={colorTheme} data-release-channel={prompt.releaseChannel || 'stable'} data-ui-scale={uiScale} data-font-scale={fontScale} style={{ '--arc-ui-scale': uiScale / 100, '--arc-font-scale': fontScale / 100 }}>
+  return <div className="app-root" data-theme={effectiveTheme} data-color-theme={colorTheme} data-release-channel={prompt.releaseChannel || 'stable'} data-app-icon-theme={settings.appIconTheme || 'auto'} data-ui-scale={uiScale} data-font-scale={fontScale} style={{ '--arc-ui-scale': uiScale / 100, '--arc-font-scale': fontScale / 100 }}>
     <EditorSettingsModal
       isOpen
       onClose={() => complete(null)}
       settings={settings}
       initialTab={prompt.initialTab || 'canvas'}
+      initialSettingId={prompt.initialSettingId || ''}
       aboutOnly={Boolean(prompt.aboutOnly)}
       onUpdateSettings={(next) => { setSettings(next); void run('settings-update', { settings: next }); }}
       onAutoLayout={() => run('settings-auto-layout')}
@@ -256,9 +257,19 @@ function DesktopSettingsPrompt({ prompt, complete, callParent }) {
       themeChoice={themeChoice}
       appearanceMode={effectiveTheme}
       colorTheme={colorTheme}
-      onColorThemeChange={(choice) => { const next = normalizeThemePreset(choice); setColorTheme(next); void run('settings-color-theme', { choice: next }); }}
+      onColorThemeChange={(choice) => {
+        const next = normalizeThemePreset(choice);
+        setColorTheme(next);
+        const parentLabel = prompt._desktopPrompt?.parentLabel;
+        if (parentLabel) void emitTo(parentLabel, 'arc:desktop-theme-preferences', { colorTheme: next }).catch(() => {});
+      }}
       onThemeChange={async (choice) => {
         setThemeChoice(choice);
+        const parentLabel = prompt._desktopPrompt?.parentLabel;
+        if (parentLabel) void emitTo(parentLabel, 'arc:desktop-theme-preferences', {
+          appearance: choice === 'system' ? systemTheme : choice,
+          appearanceChoice: choice
+        }).catch(() => {});
         const result = await run('settings-theme', { choice });
         if (choice === 'system' && (result === 'light' || result === 'dark')) setSystemTheme(result);
         return result;
@@ -297,7 +308,7 @@ function DesktopSettingsPrompt({ prompt, complete, callParent }) {
 }
 
 function AppSettingsPrompt({ prompt, complete, callParent }) {
-  return <div className="app-root" data-theme={prompt.theme || readTheme()} data-color-theme={normalizeThemePreset(prompt.colorTheme)} data-release-channel={prompt.releaseChannel || 'stable'}>
+  return <div className="app-root" data-theme={prompt.theme || readTheme()} data-color-theme={normalizeThemePreset(prompt.colorTheme)} data-release-channel={prompt.releaseChannel || 'stable'} data-app-icon-theme={prompt.settings?.appIconTheme || 'auto'}>
     <BotSettingsModal
       isOpen
       onClose={() => complete(null)}
@@ -585,7 +596,7 @@ function DesktopPromptApp() {
       document.documentElement.dataset.theme = theme;
       document.body.dataset.theme = theme;
       document.documentElement.dataset.releaseChannel = data?.releaseChannel || window.__ARC_STUDIO_CONFIG__?.releaseChannel || 'stable';
-      applyThemePreset(document.documentElement, colorTheme, theme, document.documentElement.dataset.releaseChannel);
+      applyThemePreset(document.documentElement, colorTheme, theme, document.documentElement.dataset.releaseChannel, data?.settings?.appIconTheme);
       setError('');
       setPrompt(data);
     };
@@ -613,7 +624,7 @@ function DesktopPromptApp() {
       const nextTheme = event.matches ? 'light' : 'dark';
       document.documentElement.dataset.theme = nextTheme;
       document.body.dataset.theme = nextTheme;
-      applyThemePreset(document.documentElement, prompt.colorTheme, nextTheme, prompt.releaseChannel || 'stable');
+      applyThemePreset(document.documentElement, prompt.colorTheme, nextTheme, prompt.releaseChannel || 'stable', prompt.settings?.appIconTheme);
       setPrompt((current) => current ? { ...current, theme: nextTheme } : current);
     };
     syncTheme(preference);
