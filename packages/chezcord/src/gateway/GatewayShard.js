@@ -1,10 +1,13 @@
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
+import packageJson from '../../package.json' with { type: 'json' };
 import {
   GATEWAY_BASE,
   GatewayOpcodes,
   GatewayCloseCodes,
   FatalCloseCodes,
-  GatewayIntents
+  GatewayIntents,
+  API_VERSION
 } from '../constants.js';
 //
 export const ShardStatus = Object.freeze({
@@ -16,6 +19,28 @@ export const ShardStatus = Object.freeze({
   READY: 'READY'
 });
 
+const identifyBuckets = new Map();
+const IDENTIFY_BUCKET_INTERVAL_MS = 5000;
+
+function reserveIdentifySlot(token, shardId, maxConcurrency) {
+  const bucketCount = Math.max(1, Math.floor(Number(maxConcurrency) || 1));
+  const bucket = ((shardId % bucketCount) + bucketCount) % bucketCount;
+  const tokenKey = createHash('sha256').update(String(token).replace(/^Bot\s+/i, '')).digest('hex');
+  const key = `${tokenKey}:${bucket}`;
+  const now = Date.now();
+  const identifyAt = Math.max(now, identifyBuckets.get(key) || 0);
+  identifyBuckets.set(key, identifyAt + IDENTIFY_BUCKET_INTERVAL_MS);
+  return identifyAt - now;
+}
+
+function gatewayConnectionUrl(baseUrl) {
+  const url = new URL(baseUrl);
+  if (url.protocol !== 'wss:') throw new TypeError('Discord Gateway URLs must use secure WebSockets.');
+  url.searchParams.set('v', String(API_VERSION));
+  url.searchParams.set('encoding', 'json');
+  return url.toString();
+}
+
 export class GatewayShard extends EventEmitter {
   /**
    * @param {object} options
@@ -24,6 +49,8 @@ export class GatewayShard extends EventEmitter {
   * @param {number} [options.capabilities]
    * @param {number} [options.shardId=0]
    * @param {number} [options.totalShards=1]
+   * @param {string} [options.gatewayUrl]
+   * @param {number} [options.maxConcurrency=1]
    */
   constructor(options) {
     super();
@@ -32,6 +59,8 @@ export class GatewayShard extends EventEmitter {
     this.capabilities = options.capabilities ?? 0;
     this.shardId = options.shardId ?? 0;
     this.totalShards = options.totalShards ?? 1;
+    this.gatewayUrl = options.gatewayUrl || GATEWAY_BASE;
+    this.maxConcurrency = options.maxConcurrency ?? 1;
 
     /** @type {WebSocket|null} */
     this.ws = null;
@@ -46,6 +75,7 @@ export class GatewayShard extends EventEmitter {
     this.lastHeartbeatAck = true;
     this.lastHeartbeatSentAt = 0;
     this.heartbeatStartTimer = null;
+    this.identifyTimer = null;
     this.invalidSessionTimer = null;
     this.reconnectTimer = null;
     this.lastHeartbeatLatencyMs = null;
@@ -67,9 +97,9 @@ export class GatewayShard extends EventEmitter {
     this.emit('status', this.status);
     this.emitDiagnostics();
 
-    const gatewayUrl = (this.sessionId && this.resumeGatewayUrl)
-      ? `${this.resumeGatewayUrl}?v=10&encoding=json`
-      : GATEWAY_BASE;
+    const gatewayUrl = gatewayConnectionUrl(
+      this.sessionId && this.resumeGatewayUrl ? this.resumeGatewayUrl : this.gatewayUrl
+    );
 
     this.emit('debug', `[Shard ${this.shardId}] Connecting to ${gatewayUrl}`);
 
@@ -280,17 +310,25 @@ export class GatewayShard extends EventEmitter {
     this.emit('status', this.status);
     this.emit('debug', `[Shard ${this.shardId}] Sending IDENTIFY with intents: ${this.intents}`);
 
-    this.send(GatewayOpcodes.IDENTIFY, {
-      token: this.token,
-      intents: this.intents,
-      ...(this.capabilities ? { capabilities: this.capabilities } : {}),
-      properties: {
-        os: process.platform,
-        browser: 'chezcord',
-        device: 'chezcord'
-      },
-      shard: [this.shardId, this.totalShards]
-    });
+    clearTimeout(this.identifyTimer);
+    const identify = () => {
+      this.identifyTimer = null;
+      if (this.destroyed || !this.ws || this.ws.readyState !== globalThis.WebSocket.OPEN) return;
+      this.send(GatewayOpcodes.IDENTIFY, {
+        token: this.token,
+        intents: this.intents,
+        ...(this.capabilities ? { capabilities: this.capabilities } : {}),
+        properties: {
+          os: process.platform,
+          browser: `chezcord@${packageJson.version}`,
+          device: `chezcord@${packageJson.version}`
+        },
+        shard: [this.shardId, this.totalShards]
+      });
+    };
+    const waitMs = reserveIdentifySlot(this.token, this.shardId, this.maxConcurrency);
+    if (waitMs > 0) this.identifyTimer = setTimeout(identify, waitMs);
+    else identify();
   }
 
   sendResume() {
@@ -323,7 +361,12 @@ export class GatewayShard extends EventEmitter {
    */
   send(op, d) {
     if (this.ws && this.ws.readyState === globalThis.WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ op, d }));
+      const payload = JSON.stringify({ op, d });
+      const payloadBytes = new TextEncoder().encode(payload).byteLength;
+      if (payloadBytes > 4096) {
+        throw new RangeError(`Gateway payloads must be 4096 bytes or smaller. This payload is ${payloadBytes} bytes.`);
+      }
+      this.ws.send(payload);
     }
   }
 
@@ -337,8 +380,10 @@ export class GatewayShard extends EventEmitter {
     if (this.destroyed) return;
     this.stopHeartbeat();
     clearTimeout(this.heartbeatStartTimer);
+    clearTimeout(this.identifyTimer);
     clearTimeout(this.invalidSessionTimer);
     this.heartbeatStartTimer = null;
+    this.identifyTimer = null;
     this.invalidSessionTimer = null;
     this.status = ShardStatus.DISCONNECTED;
     this.emit('status', this.status);
@@ -409,9 +454,11 @@ export class GatewayShard extends EventEmitter {
     if (this.destroyed) return;
     this.destroyed = true;
     clearTimeout(this.heartbeatStartTimer);
+    clearTimeout(this.identifyTimer);
     clearTimeout(this.invalidSessionTimer);
     clearTimeout(this.reconnectTimer);
     this.heartbeatStartTimer = null;
+    this.identifyTimer = null;
     this.invalidSessionTimer = null;
     this.reconnectTimer = null;
     this.stopHeartbeat();
