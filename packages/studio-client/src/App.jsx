@@ -10724,7 +10724,7 @@ export function App() {
             key={embedStudio.collabId || `${embedStudio.graphId}:${embedStudio.nodeId || embedStudio.id || embedStudio.kind || 'new'}`}
             desktopMode={desktopMode}
             debugMode={settings.debugMode === true}
-            readOnly={isStudioLockActive(studioLocks, embedStudio.projectId, embedStudio.graphId, embedStudio.collabId)}
+            readOnly={!canWriteGraphs || isStudioLockActive(studioLocks, embedStudio.projectId, embedStudio.graphId, embedStudio.collabId)}
             name={embedStudio.name}
             content={embedStudio.content || ''}
             blocks={embedStudio.blocks}
@@ -10797,7 +10797,7 @@ export function App() {
             contentType={discordTextStudio.contentType || ''}
             language={discordTextStudio.language || ''}
             value={discordTextStudio.value}
-            readOnly={Boolean(discordTextStudio.readOnly) || isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, discordTextStudio.collabId)}
+            readOnly={Boolean(discordTextStudio.readOnly) || !canWriteGraphs || isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, discordTextStudio.collabId)}
             plainText={Boolean(discordTextStudio.plainText)}
             standaloneTab={Boolean(discordTextStudio.standaloneTab)}
             initialViewState={studioViewStatesRef.current.get(discordTextStudio.collabId)}
@@ -10817,7 +10817,7 @@ export function App() {
             remoteCursors={textStudioCursors}
             onDraftChange={(draft, caret) => {
               const collabId = discordTextStudio.collabId;
-              if (isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, collabId)) return;
+              if (!canWriteGraphs || isStudioLockActive(studioLocks, discordTextStudio.projectId, discordTextStudio.graphId, collabId)) return;
               const previous = textCollaborationRef.current.get(collabId) || { baseText: String(discordTextStudio.value || ''), localText: '', caret: 0 };
               textCollaborationRef.current.set(collabId, { ...previous, localText: String(draft), caret: Number(caret) || 0 });
               setDiscordTextStudio((current) => current?.collabId === collabId ? { ...current, localDraft: String(draft) } : current);
@@ -10869,7 +10869,7 @@ export function App() {
           {modalStudioOpenForActiveGraph && <StudioErrorGuard name="Popup Studio" onRecover={() => { setModalStudio(null); if (modalStudio.standaloneTab) clearStudioWorkspaceTab(modalStudio.collabId); }}><PopupModalStudioView
             key={modalStudio.collabId || `${modalStudio.projectId}:${modalStudio.graphId}:${modalStudio.nodeId || modalStudio.id || 'new'}`}
             mode={modalStudio.mode || 'node'}
-            readOnly={isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)}
+            readOnly={!canWriteGraphs || isStudioLockActive(studioLocks, modalStudio.projectId, modalStudio.graphId, modalStudio.collabId)}
             standaloneTab={Boolean(modalStudio.standaloneTab)}
             initialViewState={studioViewStatesRef.current.get(modalStudio.collabId)}
             pendingImportFile={modalStudio.pendingImportFile}
