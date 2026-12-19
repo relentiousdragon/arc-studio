@@ -113,10 +113,14 @@ test('guild runtime updates the server icon and banner', async () => {
   const icon = 'data:image/png;base64,AA==';
   const branding = createGuildHarness('action_modify_guild_appearance', {
     guild_id: 'guild-1',
-    icon,
+    icon: 'icon-asset-id',
     clear_banner: true,
     reason: 'Refresh server branding'
   }, {
+    resolveFiles: async (files) => {
+      assert.deepEqual(files, [{ id: 'icon-asset-id' }]);
+      return [{ filename: 'server-icon.png', contentType: 'image/png', data: 'AA==' }];
+    },
     rest: { modifyGuild: async (...args) => {
       calls.push(args);
       return { id: 'guild-1', icon: 'icon-hash', banner: null };
@@ -134,6 +138,30 @@ test('guild runtime updates the server icon and banner', async () => {
     rest: { modifyGuild: async () => assert.fail('Empty branding changes must not reach REST.') }
   });
   await assert.rejects(noChanges.execute(), /Choose a server icon or banner to change/);
+});
+
+test('guild runtime resolves selected project media for the bot server profile', async () => {
+  const calls = [];
+  const profile = createGuildHarness('action_modify_server_profile', {
+    guild_id: 'guild-1',
+    avatar: 'avatar-asset-id',
+    clear_banner: true
+  }, {
+    resolveFiles: async (files) => {
+      assert.deepEqual(files, [{ id: 'avatar-asset-id' }]);
+      return [{ filename: 'server-avatar.png', contentType: 'image/png', data: 'AA==' }];
+    },
+    rest: { modifyCurrentMember: async (...args) => {
+      calls.push(args);
+      return { id: 'bot-1', avatar: 'avatar-hash' };
+    } }
+  });
+  assert.equal(await profile.execute(), true);
+  assert.deepEqual(calls, [['guild-1', {
+    avatar: 'data:image/png;base64,AA==',
+    banner: null
+  }, '']]);
+  assert.equal(profile.outputs.get('success'), true);
 });
 
 test('guild runtime creates channels and roles and applies role changes', async () => {
