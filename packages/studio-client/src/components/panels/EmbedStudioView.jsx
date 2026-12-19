@@ -1166,6 +1166,27 @@ export function EmbedStudioView({
   }, [theme]);
 
   useEffect(() => {
+    if (!expandedSelectMenuId) return undefined;
+    const closeOnOutsidePointer = (event) => {
+      const target = event.target instanceof Element ? event.target.closest('[data-preview-select-menu]') : null;
+      if (target?.getAttribute('data-preview-select-menu') !== expandedSelectMenuId) setExpandedSelectMenuId(null);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setExpandedSelectMenuId(null);
+      }
+    };
+    document.addEventListener('pointerdown', closeOnOutsidePointer, true);
+    document.addEventListener('keydown', closeOnEscape, true);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsidePointer, true);
+      document.removeEventListener('keydown', closeOnEscape, true);
+    };
+  }, [expandedSelectMenuId]);
+
+  useEffect(() => {
     const restoredTab = initialViewState?.activeTab || initialTab;
     if (restoredTab === 'embed' || restoredTab === 'components') setActiveTab(restoredTab);
   }, [initialTab, initialViewState?.activeTab]);
@@ -2044,6 +2065,7 @@ export function EmbedStudioView({
     return <div
       key={key}
       className={`discord-message-select ${isExpanded ? 'is-expanded' : ''}`}
+      data-preview-select-menu={componentId}
       onClick={(event) => {
         onActivate?.(event);
         setExpandedSelectMenuId((previous) => previous === componentId ? null : componentId);
@@ -2207,13 +2229,12 @@ export function EmbedStudioView({
       {(block.components || []).map((button, index) => button.type === 'overflow_menu'
         ? <div className={`discord-preview-component-wrap ${selectedComponentId === button.id ? 'is-selected' : ''}`} key={button.id || `${key}_${index}`}>{renderOverflowPreview(button, block.id, false, () => removePreviewComponent('components-v2', block.id, button.id, index))}</div>
         : SELECT_COMPONENT_TYPES[button.type]
-          ? <div className={`discord-preview-component-wrap ${selectedComponentId === button.id ? 'is-selected' : ''}`} key={button.id || `${key}_${index}`}>
+          ? <div className={`discord-preview-component-wrap is-select-menu ${selectedComponentId === button.id ? 'is-selected' : ''}`} key={button.id || `${key}_${index}`}>
             {renderSelectMenuPreview(button, button.id || `${key}_select_${index}`, `${key}_select_${index}`, (event) => {
               event.stopPropagation();
               focusV2Block(block.id);
               setSelectedComponentId(button.id || null);
             })}
-            <PreviewRemoveButton label="select menu" onClick={() => removePreviewComponent('components-v2', block.id, button.id, index)} />
           </div>
           : <div className={`discord-preview-component-wrap ${selectedComponentId === button.id ? 'is-selected' : ''}`} key={button.id || `${key}_${index}`}>
         <button type="button" className={`discord-message-btn is-style-${button.style || 'primary'}`} onClick={(event) => { event.stopPropagation(); openButtonEditor({ scope: 'components-v2', blockId: block.id, buttonId: button.id }, button); }} onContextMenu={(event) => { event.preventDefault(); openButtonEditor({ scope: 'components-v2', blockId: block.id, buttonId: button.id }, button); }}>{button.emoji && <span className="discord-btn-emoji">{renderComponentEmoji(button.emoji, appEmojis)}</span>}{renderDiscordFormattedText(button.label || 'Button')}{button.style === 'link' && <ExternalLink className="discord-btn-link-icon" size={14} aria-hidden="true" />}</button>
