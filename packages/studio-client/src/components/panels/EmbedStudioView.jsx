@@ -346,6 +346,10 @@ export function renderDiscordFormattedText(text) {
 
   return renderLines(formattedText, 'text');
 }
+
+function SelectablePreviewText({ children }) {
+  return <span className="preview-selectable-text">{children}</span>;
+}
 //
 export function EmbedStudioView({
   name,
@@ -365,6 +369,7 @@ export function EmbedStudioView({
   isComponentsBuilderNode = false,
   componentsOnly = false,
   debugMode = false,
+  readOnly = false,
   assetNameEditable = false,
   isAssetMode = false,
   standaloneTab = false,
@@ -420,6 +425,7 @@ export function EmbedStudioView({
   const webhookUnsupportedControls = findWebhookUnsupportedControls({ components, componentsV2Layout, componentsV2Enabled });
   const reportedMalformedLayoutRef = useRef(null);
   useEffect(() => {
+    if (readOnly) return;
     if (componentsV2Layout === inputComponentsV2Layout || reportedMalformedLayoutRef.current === inputComponentsV2Layout) return;
     reportedMalformedLayoutRef.current = inputComponentsV2Layout;
     onComponentsV2LayoutChange?.(componentsV2Layout);
@@ -428,7 +434,7 @@ export function EmbedStudioView({
       message: 'Malformed component lists were reset. Review the message before saving.',
       type: 'warning'
     });
-  }, [componentsV2Layout, inputComponentsV2Layout, onComponentsV2LayoutChange]);
+  }, [componentsV2Layout, inputComponentsV2Layout, onComponentsV2LayoutChange, readOnly]);
   const previewMessageTime = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   const [activeTab, setActiveTab] = useState(initialViewState?.activeTab || initialTab || (componentsOnly ? 'components' : 'embed'));
   const [selectedComponentId, setSelectedComponentId] = useState(initialViewState?.selectedComponentId || null);
@@ -573,6 +579,7 @@ export function EmbedStudioView({
     }
   };
   const importAsset = async (file, routeToNewTab = false) => {
+    if (readOnly) return;
     try {
       if (!String(file.name || '').toLowerCase().endsWith('.asset.arc')) throw new Error('Choose an ARC asset file ending in .asset.arc.');
       if (file.size > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error('This asset exceeds the 140 MiB import limit.');
@@ -588,12 +595,13 @@ export function EmbedStudioView({
     }
   };
   useEffect(() => {
-    if (!pendingImportFile || processedPendingImportRef.current === pendingImportFile) return;
+    if (readOnly || !pendingImportFile || processedPendingImportRef.current === pendingImportFile) return;
     processedPendingImportRef.current = pendingImportFile;
     void importAsset(pendingImportFile);
     onPendingImportFileHandled?.();
-  }, [pendingImportFile]);
+  }, [pendingImportFile, readOnly]);
   const confirmAssetImport = async () => {
+    if (readOnly) return;
     const pending = pendingAssetImport;
     if (!pending) return;
     setPendingAssetImport(null);
@@ -766,11 +774,13 @@ export function EmbedStudioView({
     } finally { webhookRequestRef.current = null; setWebhookSending(false); setWebhookProgress(null); }
   };
   const handleAssetDragOver = (event) => {
+    if (readOnly) return;
     if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
   };
   const handleAssetDrop = (event) => {
+    if (readOnly) return;
     if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
     event.preventDefault();
     event.stopPropagation();
@@ -921,7 +931,7 @@ export function EmbedStudioView({
     setPreviewDropTarget((current) => current?.id === marker.id && current?.scope === marker.scope && current?.placement === marker.placement ? current : marker);
   };
   const startPreviewMove = (event, scope, id) => {
-    if (interactivePreview) return;
+    if (readOnly || interactivePreview) return;
     event.stopPropagation();
     event.currentTarget.classList.add('is-dragging');
     if (!event.dataTransfer) return;
@@ -953,7 +963,7 @@ export function EmbedStudioView({
     return [...list.slice(0, index), item, ...list.slice(index)];
   };
   const handlePreviewDrop = (event) => {
-    if (interactivePreview) return;
+    if (readOnly || interactivePreview) return;
     const payload = previewDragData(event);
     if (!payload) return;
     event.preventDefault();
@@ -1174,7 +1184,7 @@ export function EmbedStudioView({
     return `studio-preview-block${isSelected ? ' is-selected' : ''}${isPointerDragging ? ' is-dragging' : ''}${previewDropTarget?.id === id ? ` is-drop-${previewDropTarget.placement}` : ''}`;
   };
   const openButtonEditor = (target, button) => {
-    if (interactivePreview) return;
+    if (readOnly || interactivePreview) return;
     if (target.scope === 'components-v2-accessory') {
       focusV2Block(target.blockId, { kind: 'accessory' });
       setSelectedComponentId(button?.id || null);
@@ -1188,7 +1198,7 @@ export function EmbedStudioView({
     focusComponentRow(target.rowId, button.id);
   };
   const openV2TextEditor = (blockId, textIndex = 0) => {
-    if (interactivePreview) return;
+    if (readOnly || interactivePreview) return;
     focusV2Block(blockId, { kind: 'text', index: textIndex });
   };
   const initialDraftRef = React.useRef(JSON.stringify({ name, content, blocks, components, componentsV2Layout, componentsV2Enabled, attachments }));
@@ -1741,7 +1751,7 @@ export function EmbedStudioView({
   };
 
   const openEmbedTextEditor = (block, key, label, maxLength) => {
-    if (interactivePreview) return;
+    if (readOnly || interactivePreview) return;
     focusEditorBlock(block);
     if (wireFor(block, key)) return;
   };
@@ -2056,7 +2066,7 @@ export function EmbedStudioView({
 
   const v2EmptyBlock = (message, hint = 'Select this block to edit it') => <div className="discord-v2-empty-block is-interactive"><span>{message}</span><small>{hint}</small></div>;
   const openOverflowEditor = (menu, blockId, isAccessory = false) => {
-    if (interactivePreview) return;
+    if (readOnly || interactivePreview) return;
     if (isAccessory) focusV2Block(blockId, { kind: 'accessory' });
     else focusV2Block(blockId);
     setSelectedComponentId(menu.id || null);
@@ -2203,13 +2213,13 @@ export function EmbedStudioView({
   };
   const renderV2Block = (block, key) => {
     if (block.type === 'text_display') return String(block.content || '').trim()
-      ? <div className="discord-v2-text is-interactive" key={key} title={interactivePreview ? undefined : 'Click to edit text'} onClick={() => openV2TextEditor(block.id)}>{renderDiscordFormattedText(block.content)}</div>
+      ? <div className="discord-v2-text is-interactive" key={key} title={interactivePreview ? undefined : 'Click to edit text'} onClick={() => openV2TextEditor(block.id)}><SelectablePreviewText>{renderDiscordFormattedText(block.content)}</SelectablePreviewText></div>
       : v2EmptyBlock('Empty text block');
     if (block.type === 'separator') return <div className={`discord-v2-separator is-interactive spacing-${block.spacing === 2 ? 'large' : 'small'}`} key={key} title={interactivePreview ? undefined : 'Click to select separator'}><span /></div>;
     if (block.type === 'section') return <div className="discord-v2-section" key={key}>
       <div className="discord-v2-section-copy">
         {block.texts?.length ? block.texts.map((text, index) => {
-          return <div className={`discord-v2-section-item ${isV2SectionItemSelected(block.id, 'text', index) ? 'is-selected' : ''}`} data-preview-validation-target={`${block.id}:text:${index}`} key={`${key}_text_${index}`} title={interactivePreview ? undefined : 'Click to edit this section text'} onClick={(event) => { event.stopPropagation(); openV2TextEditor(block.id, index); }}>{String(text || '').trim() ? <div className="discord-v2-text is-interactive">{renderDiscordFormattedText(text)}</div> : v2EmptyBlock(`Empty text ${index + 1}`)}{block.texts.length > 1 && <PreviewRemoveButton label={`section text ${index + 1}`} onClick={() => removeV2SectionText(block.id, index)} />}</div>;
+          return <div className={`discord-v2-section-item ${isV2SectionItemSelected(block.id, 'text', index) ? 'is-selected' : ''}`} data-preview-validation-target={`${block.id}:text:${index}`} key={`${key}_text_${index}`} title={interactivePreview ? undefined : 'Click to edit this section text'} onClick={(event) => { event.stopPropagation(); openV2TextEditor(block.id, index); }}>{String(text || '').trim() ? <div className="discord-v2-text is-interactive"><SelectablePreviewText>{renderDiscordFormattedText(text)}</SelectablePreviewText></div> : v2EmptyBlock(`Empty text ${index + 1}`)}{block.texts.length > 1 && <PreviewRemoveButton label={`section text ${index + 1}`} onClick={() => removeV2SectionText(block.id, index)} />}</div>;
         }) : <div className={`discord-v2-section-item ${isV2SectionItemSelected(block.id, 'text', 0) ? 'is-selected' : ''}`} data-preview-validation-target={`${block.id}:text:0`} title="Click to add section text" onClick={(event) => { event.stopPropagation(); openV2TextEditor(block.id, 0); }}>{v2EmptyBlock('Add section text', 'Select to add text')}</div>}
       </div>
       <div className={`discord-v2-accessory discord-v2-section-item ${!interactivePreview && isV2SectionItemSelected(block.id, 'accessory') && block.accessory?.type !== 'button' ? 'is-selected' : ''}`} data-preview-validation-target={`${block.id}:accessory`} onClick={(event) => { event.stopPropagation(); if (!interactivePreview) focusV2Block(block.id, { kind: 'accessory' }); }}>
@@ -2424,6 +2434,7 @@ export function EmbedStudioView({
                 <CharacterLimit className="is-inline" value={name} maxLength={64}>
                   <input
                     value={name}
+                    disabled={readOnly}
                     onChange={(event) => onNameChange?.(event.target.value)}
                     maxLength={64}
                     aria-label={componentsV2Enabled || isComponentsBuilderNode ? 'Component name' : 'Embed name'}
@@ -2439,15 +2450,15 @@ export function EmbedStudioView({
           </div>}
 
           <div className="embed-studio-actions">
-            <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importAsset(file, true); event.target.value = ''; }} />
-            <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Import message asset" onClick={() => assetFileInputRef.current?.click()} title="Import a portable message asset"><Upload size={16} /></button>
+            <input ref={assetFileInputRef} type="file" accept=".asset.arc" hidden disabled={readOnly} onChange={(event) => { const file = event.target.files?.[0]; if (file) importAsset(file, true); event.target.value = ''; }} />
+            <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Import message asset" onClick={() => assetFileInputRef.current?.click()} title="Import a portable message asset" disabled={readOnly}><Upload size={16} /></button>
             <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Export message asset" onClick={downloadAsset} title="Export this message as a portable asset"><Download size={16} /></button>
             <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Send to Discord webhook" onClick={() => setWebhookModalOpen(true)} title="Send this message to a Discord webhook"><Send size={16} /></button>
             {showSaveAs && (!componentsOnly || componentsV2Enabled) && (
               <button
                 className={`embed-studio-secondary ${!showSave ? 'is-primary' : ''}`}
                 onClick={componentsV2Enabled ? onSaveComponentsV2As : onSaveAs}
-                disabled={hasValidationErrors}
+                disabled={hasValidationErrors || readOnly}
                 title={saveDisabledTitle}
               >
                 <Save size={14} />
@@ -2458,7 +2469,7 @@ export function EmbedStudioView({
               <button
                 className="embed-studio-save"
                 onClick={onSave}
-                disabled={hasValidationErrors || saveDisabled}
+                disabled={hasValidationErrors || saveDisabled || readOnly}
                 title={saveDisabledTitle}
               >
                 <Save size={15} />
@@ -2469,7 +2480,7 @@ export function EmbedStudioView({
         </header>
 
         <div className="embed-studio-body" ref={studioBodyRef} style={{ '--studio-editor-percent': `${visibleEditorPanePercent}%`, '--studio-editor-min-width': `${studioEditorMinimumWidth}px`, '--studio-preview-min-width': `${studioPreviewMinimumWidth}px` }}>
-          <div className="embed-studio-editor">
+          <div className="embed-studio-editor" inert={readOnly ? '' : undefined}>
             {(!componentsOnly || blocks.length > 0 || componentsV2Enabled) && (
               <div className="embed-studio-nav-header">
                 <div className="embed-studio-tabs" role="tablist" aria-label="Message sections">
@@ -2699,7 +2710,7 @@ export function EmbedStudioView({
 
                   {!componentsV2Enabled && content ? (
                     <div className="discord-message-content">
-                      {renderDiscordFormattedText(content)}
+                      <SelectablePreviewText>{renderDiscordFormattedText(content)}</SelectablePreviewText>
                     </div>
                   ) : null}
 
@@ -2728,10 +2739,10 @@ export function EmbedStudioView({
                               )}
                               {authorLink ? (
                                 <a href={authorLink || undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); openEmbedTextEditor(author, 'name', 'Author Name', 256); }}>
-                                  {renderDiscordFormattedText(author.name)}
+                                  <SelectablePreviewText>{renderDiscordFormattedText(author.name)}</SelectablePreviewText>
                                 </a>
                               ) : (
-                                <span onClick={(event) => { event.stopPropagation(); openEmbedTextEditor(author, 'name', 'Author Name', 256); }}>{renderDiscordFormattedText(author.name)}</span>
+                                <span onClick={(event) => { event.stopPropagation(); openEmbedTextEditor(author, 'name', 'Author Name', 256); }}><SelectablePreviewText>{renderDiscordFormattedText(author.name)}</SelectablePreviewText></span>
                               )}
                               {authorIconWire && <code className="embed-preview-wire-label">{authorIconWire.token}</code>}
                               {authorUrlWire && <code className="embed-preview-wire-label">{authorUrlWire.token}</code>}
@@ -2752,10 +2763,10 @@ export function EmbedStudioView({
                             >
                               {titleLink ? (
                                 <a className="embed-preview-title" href={titleLink || undefined} onClick={(e) => { e.preventDefault(); e.stopPropagation(); openEmbedTextEditor(previewItems.find((block) => block.type === 'title'), 'value', 'Title Text', 256); }}>
-                                  {renderDiscordFormattedText(title)}
+                                  <SelectablePreviewText>{renderDiscordFormattedText(title)}</SelectablePreviewText>
                                 </a>
                               ) : (
-                                <strong className="embed-preview-title">{renderDiscordFormattedText(title)}</strong>
+                                <strong className="embed-preview-title"><SelectablePreviewText>{renderDiscordFormattedText(title)}</SelectablePreviewText></strong>
                               )}
                               <PreviewRemoveButton label="title block" disabled={embedBlockHasWires(previewItems.find((block) => block.type === 'title')?.id)} onClick={() => removePreviewBlock('embed', previewItems.find((block) => block.type === 'title')?.id)} />
                             </div>
@@ -2773,7 +2784,7 @@ export function EmbedStudioView({
                               onClick={() => openEmbedTextEditor(previewItems.find((block) => block.type === 'description'), 'value', 'Message Description', 4096)}
                               title={interactivePreview ? undefined : 'Click to edit description'}
                             >
-                              <p>{renderDiscordFormattedText(description)}</p>
+                              <p><SelectablePreviewText>{renderDiscordFormattedText(description)}</SelectablePreviewText></p>
                               <PreviewRemoveButton label="description block" disabled={embedBlockHasWires(previewItems.find((block) => block.type === 'description')?.id)} onClick={() => removePreviewBlock('embed', previewItems.find((block) => block.type === 'description')?.id)} />
                             </div>
                           )}
@@ -2791,8 +2802,8 @@ export function EmbedStudioView({
                                   onDragEnd={endPreviewMove}
                                   title={interactivePreview ? undefined : 'Click to edit field'}
                                 >
-                                  <b onClick={(event) => { event.stopPropagation(); openEmbedTextEditor(field, 'name', 'Field Name', 256); }}>{renderDiscordFormattedText(field.name || 'Field name')}</b>
-                                  <span onClick={(event) => { event.stopPropagation(); openEmbedTextEditor(field, 'value', 'Field Value', 1024); }}>{renderDiscordFormattedText(field.value || 'Field value')}</span>
+                                  <b onClick={(event) => { event.stopPropagation(); openEmbedTextEditor(field, 'name', 'Field Name', 256); }}><SelectablePreviewText>{renderDiscordFormattedText(field.name || 'Field name')}</SelectablePreviewText></b>
+                                  <span onClick={(event) => { event.stopPropagation(); openEmbedTextEditor(field, 'value', 'Field Value', 1024); }}><SelectablePreviewText>{renderDiscordFormattedText(field.value || 'Field value')}</SelectablePreviewText></span>
                                   <PreviewRemoveButton label="field block" disabled={embedBlockHasWires(field.id)} onClick={() => removePreviewBlock('embed', field.id)} />
                                 </div>
                               ))}
@@ -2843,7 +2854,7 @@ export function EmbedStudioView({
                             <PreviewImage src={resolvePreviewImageSource(footer.icon)} alt="Footer icon" placeholderText="" className="embed-preview-footer-icon" onClick={openPreviewImage} />
                           )}
                           {footerIconWire && <code className="embed-preview-wire-label">{footerIconWire.token}</code>}
-                          {footer?.text && <span onClick={(event) => { event.stopPropagation(); openEmbedTextEditor(footer, 'text', 'Footer Text', 2048); }}>{renderDiscordFormattedText(footer.text)}</span>}
+                          {footer?.text && <span onClick={(event) => { event.stopPropagation(); openEmbedTextEditor(footer, 'text', 'Footer Text', 2048); }}><SelectablePreviewText>{renderDiscordFormattedText(footer.text)}</SelectablePreviewText></span>}
                           {footer?.text && timestampLabel && (
                             <span className="embed-preview-footer-dot">•</span>
                           )}
