@@ -9,8 +9,8 @@ export default {
   inputs: [
     { id: 'exec', label: 'Exec', type: 'exec', description: 'Runs Change Server Appearance.' },
     { id: 'guild_id', label: 'Server ID', type: 'string', defaultValue: '', description: 'ID of the server to update.' },
-    { id: 'icon', label: 'Server Icon', type: 'string', defaultValue: '', description: 'Image URL, project media path, or base64 data URI for the server icon.' },
-    { id: 'banner', label: 'Server Banner', type: 'string', defaultValue: '', description: 'Image URL, project media path, or base64 data URI for the server banner.' },
+    { id: 'icon', label: 'Server Icon', type: 'string', defaultValue: '', description: 'Select project media, use an image URL or data URI, or connect an image value.' },
+    { id: 'banner', label: 'Server Banner', type: 'string', defaultValue: '', description: 'Select project media, use an image URL or data URI, or connect an image value.' },
     { id: 'clear_icon', label: 'Clear Server Icon', type: 'boolean', defaultValue: false, description: 'Remove the server icon.' },
     { id: 'clear_banner', label: 'Clear Server Banner', type: 'boolean', defaultValue: false, description: 'Remove the server banner.' },
     { id: 'reason', label: 'Audit Log Reason', type: 'string', defaultValue: '', description: 'Reason recorded in the audit log.' }
