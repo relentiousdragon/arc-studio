@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, BookmarkPlus, Check, Download, Moon, Save, Sun, Upload, X } from 'lucide-react';
+import { ArrowLeft, BookmarkPlus, Check, ChevronDown, Download, Moon, Save, Sun, Upload, X } from 'lucide-react';
 import { ModalNodeBuilder } from '../nodes/ModalNodeBuilder.jsx';
 import { Modal } from '../ui/Modal.jsx';
 import { Button } from '../ui/Button.jsx';
@@ -25,6 +25,7 @@ function validateModal(modal) {
     ids.add(fieldId);
     if (!label || label.length > 45) return `Enter a label for field ${index + 1} (45 characters maximum).`;
     if (String(field.description || '').length > 100) return `Field ${index + 1} description must be 100 characters or fewer.`;
+    if (type === 'color_picker' && field.defaultColor && !/^#?[0-9a-f]{6}$/i.test(String(field.defaultColor).trim())) return `Field ${index + 1} default color must be a six-digit RGB color.`;
     const placeholderLimit = type === 'text' ? 100 : ['string_select', 'user_select', 'role_select', 'mentionable_select', 'channel_select'].includes(type) ? 150 : 0;
     if (String(field.placeholder || '').length > placeholderLimit && placeholderLimit) return `Field ${index + 1} placeholder must be ${placeholderLimit} characters or fewer.`;
     if (type === 'text') {
@@ -60,6 +61,11 @@ function PreviewControl({ field }) {
     : <div className="popup-modal-preview-input">{field.placeholder || 'Enter a response'}</div>;
   if (field.type === 'checkbox') return <div className="popup-modal-preview-check"><span className={field.defaultChecked ? 'is-checked' : ''}>{field.defaultChecked ? '✓' : ''}</span>{field.label}</div>;
   if (field.type === 'file_upload') return <div className="popup-modal-preview-upload">Choose files</div>;
+  if (field.type === 'color_picker') {
+    const defaultColor = String(field.defaultColor || '').trim();
+    const color = /^#?[0-9a-f]{6}$/i.test(defaultColor) ? `#${defaultColor.replace(/^#/, '')}` : null;
+    return <div className="popup-modal-preview-color"><span className="popup-modal-preview-color-swatch" style={color ? { backgroundColor: color } : undefined} />{color ? <code>{color.toUpperCase()}</code> : <span className="popup-modal-preview-color-placeholder">Choose a color</span>}<ChevronDown size={16} /></div>;
+  }
   if (field.type === 'checkbox_group' || field.type === 'radio_group') return <div className="popup-modal-preview-options">
     {(field.options || []).slice(0, 4).map((option, index) => <span key={`${option.value}-${index}`}><i className={field.type === 'radio_group' ? 'is-radio' : ''} />{option.label || `Option ${index + 1}`}</span>)}
     {field.options?.length > 4 && <small>+{field.options.length - 4} more</small>}
@@ -79,6 +85,8 @@ export function PopupModalStudioView({
   mode = 'node',
   standaloneTab = false,
   initialViewState = null,
+  pendingImportFile = null,
+  onPendingImportFileHandled,
   onViewStateChange,
   assetName = '',
   onNameChange,
@@ -92,10 +100,11 @@ export function PopupModalStudioView({
   onClose
 }) {
   const isAssetMode = mode === 'asset' || mode === 'new';
-  const initialDraft = useRef(JSON.stringify(modal));
   const [name, setName] = useState(assetName || modal?.title || 'Untitled modal');
+  const initialDraft = useRef(JSON.stringify({ name: assetName || modal?.title || 'Untitled modal', modal }));
   const [discardOpen, setDiscardOpen] = useState(false);
   const [pendingAssetImport, setPendingAssetImport] = useState(null);
+  const processedPendingImportRef = useRef(null);
   const editorScrollRef = React.useRef(null);
   const viewStateRef = React.useRef({ focusIndex: Number.isInteger(initialViewState?.focusIndex) ? initialViewState.focusIndex : null, scrollTop: Number(initialViewState?.scrollTop) || 0 });
   const restoreViewState = React.useRef(Boolean(initialViewState));
@@ -130,8 +139,16 @@ export function PopupModalStudioView({
   const assetFileInputRef = useRef(null);
   const fields = Array.isArray(modal?.components) ? modal.components : [];
   const issue = validateModal(modal);
-  const hasChanges = JSON.stringify(modal) !== initialDraft.current;
+  const hasChanges = JSON.stringify({ name, modal }) !== initialDraft.current;
   const requestNativeDiscard = useStudioDiscardConfirmation({ desktopMode, requestConfirmation, title: 'Discard modal edits?', subtitle: isAssetMode ? 'Your changes have not been saved.' : 'Your changes have not been applied to the graph.', message: isAssetMode ? 'Save the modal to keep these edits in your library.' : 'Apply the modal to keep these edits in this graph.', onClose });
+  const saveAsset = async (targetName = name, targetModal = modal) => {
+    if (onSaveAsset) {
+      await onSaveAsset(targetName, structuredClone(targetModal));
+      if (isAssetMode) initialDraft.current = JSON.stringify({ name: targetName, modal: targetModal });
+    } else {
+      onApply?.(structuredClone(targetModal));
+    }
+  };
   const requestClose = async () => {
     if (!hasChanges) return onClose?.();
     if (await requestNativeDiscard()) return;
@@ -171,6 +188,12 @@ export function PopupModalStudioView({
       window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not read this modal asset.', type: 'error' });
     }
   };
+  useEffect(() => {
+    if (!pendingImportFile || processedPendingImportRef.current === pendingImportFile) return;
+    processedPendingImportRef.current = pendingImportFile;
+    void importModal(pendingImportFile);
+    onPendingImportFileHandled?.();
+  }, [pendingImportFile]);
   const confirmModalImport = async () => {
     const pending = pendingAssetImport;
     if (!pending) return;
@@ -220,7 +243,7 @@ export function PopupModalStudioView({
         event.stopPropagation();
         if (issue) return;
         if (isAssetMode) {
-          onSaveAsset ? onSaveAsset(name, structuredClone(modal)) : onApply?.(structuredClone(modal));
+          void saveAsset();
         } else {
           onApply?.(structuredClone(modal));
         }
@@ -262,7 +285,7 @@ export function PopupModalStudioView({
       <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Import popup modal asset" onClick={() => assetFileInputRef.current?.click()} title="Import a popup modal asset"><Upload size={16} /></button>
       <button type="button" className="embed-studio-secondary studio-icon-action" aria-label="Export popup modal asset" onClick={exportModal} title="Export this popup modal"><Download size={16} /></button>
       {isAssetMode ? (
-        <button type="button" className="embed-studio-save" disabled={Boolean(issue)} onClick={() => onSaveAsset ? onSaveAsset(name, structuredClone(modal)) : onApply?.(structuredClone(modal))}><Save size={15} /><span>Save to library</span></button>
+        <button type="button" className="embed-studio-save" disabled={Boolean(issue)} onClick={() => { void saveAsset(); }}><Save size={15} /><span>Save to library</span></button>
       ) : (
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           {onSaveAsset && (
@@ -325,7 +348,7 @@ export function PopupModalStudioView({
       footer={<>
         <Button variant="secondary" onClick={() => setSaveToLibraryOpen(false)}>Cancel</Button>
         <Button variant="primary" onClick={() => {
-          onSaveAsset?.(librarySaveName.trim() || 'Untitled modal', structuredClone(modal));
+          void saveAsset(librarySaveName.trim() || 'Untitled modal', modal);
           setSaveToLibraryOpen(false);
         }}>Save to library</Button>
       </>}
