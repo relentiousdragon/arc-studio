@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { emitTo, listen as listenTauriEvent } from '@tauri-apps/api/event';
 import { GatewayIntentCatalog } from 'chezcord/gateway-events';
 import {
-  Activity, AlertTriangle, Archive, Check, ChevronDown, ChevronLeft, ChevronUp, CircleCheck, CircleX, ClipboardCopy, Cpu, FileText, Gauge,
+  Activity, AlertTriangle, Archive, Check, ChevronDown, ChevronLeft, ChevronUp, CircleCheck, CircleX, ClipboardCopy, Cpu, FileText, Gauge, Palette,
   GitCompare, Globe2, PictureInPicture2, Play, Plus, Save, Search, Server, ShieldCheck, Smile, Square, StepForward, Terminal, Trash2, Upload, X
 } from 'lucide-react';
 import { arcEvents } from '../../core/ArcEvents.js';
@@ -23,6 +23,7 @@ import { BuiltInNodeDefinitions } from '../nodes/nodeDefinitions.js';
 import { Modal } from '../ui/Modal.jsx';
 import { DISCORD_PERMISSIONS, permissionsToBitfield, bitfieldToPermissions } from '../nodes/permissionCatalog.js';
 import { CanvasRendererProfiler } from '../canvas/CanvasRendererProfiler.jsx';
+import { ThemeEditorPanel } from './ThemeEditorPanel.jsx';
 
 const PERMISSION_DROPDOWN_OPTIONS = DISCORD_PERMISSIONS.map((perm) => ({ value: perm.key, label: perm.label }));
 const DEFAULT_MOCK_PERMISSIONS = Object.freeze([
@@ -30,7 +31,8 @@ const DEFAULT_MOCK_PERMISSIONS = Object.freeze([
 ]);
 const HTTP_METHOD_OPTIONS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].map((value) => ({ value, label: value }));
 const DOCK_TAB_ORDER = ['console', 'simulator', 'tests', 'hub'];
-const DEBUG_DOCK_TAB_ORDER = ['console', 'simulator', 'tests', 'debug', 'hub'];
+const DEBUG_DOCK_TAB_ORDER = ['console', 'simulator', 'tests', 'debug', 'theme', 'hub'];
+const DOCK_RESIZE_CAPTURE_RELEASE_MS = 199;
 
 const EMPTY_DEBUG_VALUES = [];
 //
@@ -186,7 +188,7 @@ function resolveLogNodeTarget(log, activeTabId) {
 }
 
 export function ControlDock({
-  logs = [], botStatus = 'DISCONNECTED', discordAuthWarning = null, botMetrics = {}, botProfile, activeTabId, activeProjectId = '', authToken, onEmojisChange, emojiCacheScope = '', networkOnline = true, cachedAppEmojis = [], debugMode = false, settings = {}, onUpdateSettings,
+  logs = [], botStatus = 'DISCONNECTED', discordAuthWarning = null, botMetrics = {}, botProfile, hasBotToken = false, activeTabId, activeProjectId = '', authToken, onEmojisChange, emojiCacheScope = '', networkOnline = true, cachedAppEmojis = [], debugMode = false, colorTheme = 'default', customTheme = null, onCustomThemeChange, appearanceMode = 'dark', safeMode = false, settings = {}, onUpdateSettings,
   graphs = [], graphLookup = new Map(), graphValidationReports = [], graphNodes = [], nodeDefinitions = BuiltInNodeDefinitions, compactContextMenus = false, autoResizeDockOnScroll = true, isLocked = false, canControlBot = false, desktopMode = false, consoleOpenRequest = 0, testsOpenRequest = 0, gatewayStartedRequest = 0, commandBrowserRequest = 0, onClearLogs, onStartBot, onStopBot, onEnsureGraphsSaved, onOpenGraph, onTraceLog, onTraceIssue, onIntentSummaryChange, onOpenTextStudio, onOpenChange, onRegressionTestsChange
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -205,7 +207,7 @@ export function ControlDock({
     window.dispatchEvent(new Event('arc:dock-scroll-closed-by-scroll'));
   }, [isOpen]);
   const [activeTab, setActiveTab] = useState('console');
-  const dockTabOrder = debugMode ? DEBUG_DOCK_TAB_ORDER : DOCK_TAB_ORDER;
+  const dockTabOrder = debugMode ? safeMode ? DEBUG_DOCK_TAB_ORDER.filter((tab) => tab !== 'theme') : DEBUG_DOCK_TAB_ORDER : DOCK_TAB_ORDER;
   const dockTabOrderRef = useRef(dockTabOrder);
   dockTabOrderRef.current = dockTabOrder;
   const rendererDebug = settings.rendererDebug && typeof settings.rendererDebug === 'object' ? settings.rendererDebug : {};
@@ -230,6 +232,7 @@ export function ControlDock({
     return () => { current = false; window.clearInterval(timer); };
   }, [isOpen, activeTab, authToken, networkOnline, canControlBot, onIntentSummaryChange]);
   const [dockHeight, setDockHeight] = useState(() => {
+    if (safeMode) return 284;
     try { return clamp(Number(readAppStorage('arc_dock_height')) || 284, 180, 620); }
     catch { return 284; }
   });
@@ -244,6 +247,8 @@ export function ControlDock({
   const wheelCommitTimerRef = useRef(0);
   const wheelGestureRef = useRef({ direction: 0, amount: 0, lastAt: 0 });
   const wheelGuardUntilRef = useRef(0);
+  const wheelResizeCaptureUntilRef = useRef(0);
+  const wheelResizePointRef = useRef(null);
   const dockTabSwipeRef = useRef(null);
   const dockTabSwipeFrameRef = useRef(0);
   const dockWheelAxisRef = useRef({ axis: '', lastAt: 0 });
@@ -305,7 +310,7 @@ export function ControlDock({
     for (const attribute of ['data-theme', 'data-color-theme', 'data-release-channel', 'data-ui-scale', 'data-compact-context', 'data-reduce-motion']) {
       if (appRoot?.hasAttribute(attribute)) root.setAttribute(attribute, appRoot.getAttribute(attribute));
     }
-    applyThemePreset(popupDocument.documentElement, appRoot?.dataset.colorTheme, appRoot?.dataset.theme, appRoot?.dataset.releaseChannel);
+    applyThemePreset(popupDocument.documentElement, appRoot?.dataset.colorTheme, appRoot?.dataset.theme, appRoot?.dataset.releaseChannel, appRoot?.dataset.appIconTheme);
     root.style.setProperty('--arc-ui-scale', getComputedStyle(appRoot || document.documentElement).getPropertyValue('--arc-ui-scale').trim() || '1');
     popupDocument.body.appendChild(root);
     consolePopupWindowRef.current = popup;
@@ -345,7 +350,7 @@ export function ControlDock({
         else consolePopupRoot.removeAttribute(attribute);
       }
       popup.document.documentElement.dataset.theme = document.documentElement.dataset.theme || 'dark';
-      applyThemePreset(popup.document.documentElement, appRoot?.dataset.colorTheme, appRoot?.dataset.theme, appRoot?.dataset.releaseChannel);
+      applyThemePreset(popup.document.documentElement, appRoot?.dataset.colorTheme, appRoot?.dataset.theme, appRoot?.dataset.releaseChannel, appRoot?.dataset.appIconTheme);
       consolePopupRoot.style.setProperty('--arc-ui-scale', getComputedStyle(appRoot || document.documentElement).getPropertyValue('--arc-ui-scale').trim() || '1');
     };
     const observer = new MutationObserver(syncTheme);
@@ -486,7 +491,7 @@ export function ControlDock({
   const [emojiSearch, setEmojiSearch] = useState('');
   const [emojiPage, setEmojiPage] = useState(0);
   const [copiedEmojiId, setCopiedEmojiId] = useState('');
-  const emojiFetchCacheRef = useRef({ scope: '', fetchedAt: 0 });
+  const emojiFetchCacheRef = useRef({ scope: '', fetchedAt: 0, retryAfter: 0 });
   const emojiPageSize = 15;
   const searchableEmojis = useMemo(() => {
     const needle = emojiSearch.trim().toLowerCase();
@@ -792,6 +797,39 @@ export function ControlDock({
       dockContent.style.translate = '0px 0px';
       swipe.endTimer = window.setTimeout(() => clearTabSwipe(swipe), 200);
     };
+    const scheduleWheelResize = (rawDelta) => {
+      wheelDeltaRef.current += rawDelta;
+      if (wheelFrameRef.current) return;
+      wheelFrameRef.current = window.requestAnimationFrame(() => {
+        wheelFrameRef.current = 0;
+        const scale = getArcUiScale();
+        const viewportHeight = (window.visualViewport?.height || window.innerHeight) / scale;
+        const maximum = Math.max(180, Math.min(viewportHeight - 100, 620));
+        const amount = wheelDeltaRef.current;
+        wheelDeltaRef.current = 0;
+        const next = clamp(dockHeightRef.current + amount, 180, maximum);
+        if (next === dockHeightRef.current) return;
+        dockHeightRef.current = next;
+        if (next > 180) lastExpandedDockHeightRef.current = next;
+        dock.style.setProperty('--dock-height', `${next}px`);
+        dock.style.height = `${next}px`;
+        dock.classList.add('is-auto-resizing');
+        document.documentElement.style.setProperty('--arc-dock-height', `${next}px`);
+        window.clearTimeout(wheelCommitTimerRef.current);
+        wheelCommitTimerRef.current = window.setTimeout(() => {
+          dock.classList.remove('is-auto-resizing');
+          setDockHeight(dockHeightRef.current);
+          writeAppStorage('arc_dock_height', String(dockHeightRef.current));
+        }, 180);
+      });
+    };
+    const closeDockByScroll = (now) => {
+      scrollClosePendingRef.current = true;
+      setIsOpen(false);
+      wheelGestureRef.current = { direction: 0, amount: 0, lastAt: 0 };
+      wheelGuardUntilRef.current = now + 260;
+      wheelResizeCaptureUntilRef.current = 0;
+    };
     const onWheel = (event) => {
       const state = autoResizeStateRef.current;
       const now = performance.now();
@@ -930,40 +968,56 @@ export function ControlDock({
       if (direction < 0 && currentHeight <= 180) {
         event.preventDefault();
         if (gesture.amount < 170) return;
-        scrollClosePendingRef.current = true;
-        setIsOpen(false);
-        wheelGestureRef.current = { direction: 0, amount: 0, lastAt: 0 };
-        wheelGuardUntilRef.current = now + 260;
+        closeDockByScroll(now);
         return;
       }
 
       event.preventDefault();
       wheelGestureRef.current = { direction: 0, amount: 0, lastAt: 0 };
-      wheelDeltaRef.current += rawDelta;
-      if (wheelFrameRef.current) return;
-      wheelFrameRef.current = window.requestAnimationFrame(() => {
-        wheelFrameRef.current = 0;
-        const amount = wheelDeltaRef.current;
-        wheelDeltaRef.current = 0;
-        const next = clamp(dockHeightRef.current + amount, 180, maximum);
-        if (next === dockHeightRef.current) return;
-        dockHeightRef.current = next;
-        if (next > 180) lastExpandedDockHeightRef.current = next;
-        dock.style.setProperty('--dock-height', `${next}px`);
-        dock.style.height = `${next}px`;
-        dock.classList.add('is-auto-resizing');
-        document.documentElement.style.setProperty('--arc-dock-height', `${next}px`);
-        window.clearTimeout(wheelCommitTimerRef.current);
-        wheelCommitTimerRef.current = window.setTimeout(() => {
-          dock.classList.remove('is-auto-resizing');
-          setDockHeight(dockHeightRef.current);
-          writeAppStorage('arc_dock_height', String(dockHeightRef.current));
-        }, 180);
-      });
+      wheelResizeCaptureUntilRef.current = now + DOCK_RESIZE_CAPTURE_RELEASE_MS;
+      wheelResizePointRef.current = { x: event.clientX, y: event.clientY };
+      scheduleWheelResize(rawDelta);
+    };
+    const captureWheelDuringDockResize = (event) => {
+      const now = performance.now();
+      if (now > wheelResizeCaptureUntilRef.current || dock.contains(event.target)) return;
+      const point = wheelResizePointRef.current;
+      if (!point || Math.hypot(event.clientX - point.x, event.clientY - point.y) > 12) {
+        wheelResizeCaptureUntilRef.current = 0;
+        return;
+      }
+      const state = autoResizeStateRef.current;
+      if (!state?.enabled || state.isLocked || !state.isOpen || state.isResizing) {
+        wheelResizeCaptureUntilRef.current = 0;
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      wheelResizeCaptureUntilRef.current = now + DOCK_RESIZE_CAPTURE_RELEASE_MS;
+      wheelResizePointRef.current = { x: event.clientX, y: event.clientY };
+      if (event.deltaY !== 0) {
+        const scale = getArcUiScale();
+        const rawDelta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1) / scale;
+        if (rawDelta < 0 && dockHeightRef.current <= 180) {
+          const gesture = wheelGestureRef.current;
+          if (gesture.direction !== -1 || now - gesture.lastAt > 260) {
+            gesture.direction = -1;
+            gesture.amount = 0;
+          }
+          gesture.amount += Math.abs(rawDelta);
+          gesture.lastAt = now;
+          if (gesture.amount >= 170) closeDockByScroll(now);
+          return;
+        }
+        wheelGestureRef.current = { direction: 0, amount: 0, lastAt: 0 };
+        scheduleWheelResize(rawDelta);
+      }
     };
     dock.addEventListener('wheel', onWheel, { passive: false });
+    document.addEventListener('wheel', captureWheelDuringDockResize, { capture: true, passive: false });
     return () => {
       dock.removeEventListener('wheel', onWheel);
+      document.removeEventListener('wheel', captureWheelDuringDockResize, true);
       const swipe = dockTabSwipeRef.current;
       if (swipe) {
         window.clearTimeout(swipe.endTimer);
@@ -973,6 +1027,8 @@ export function ControlDock({
       if (dockTabSwipeFrameRef.current) window.cancelAnimationFrame(dockTabSwipeFrameRef.current);
       dockTabSwipeFrameRef.current = 0;
       dockWheelAxisRef.current = { axis: '', lastAt: 0 };
+      wheelResizeCaptureUntilRef.current = 0;
+      wheelResizePointRef.current = null;
       if (dockContent) {
         dockContent.style.removeProperty('translate');
         dockContent.style.removeProperty('transition');
@@ -1035,9 +1091,19 @@ export function ControlDock({
       setLoadingEmojis(false);
       return undefined;
     }
+    if (!hasBotToken) {
+      setAppEmojis(Array.isArray(cachedAppEmojis) ? cachedAppEmojis : []);
+      setEmojiError('Add a bot token in Bot Hub to manage app emojis.');
+      setLoadingEmojis(false);
+      return undefined;
+    }
     const scope = `${emojiCacheScope}:${botProfile?.application?.id || ''}:${authToken}`;
-    if (emojiFetchCacheRef.current.scope !== scope) emojiFetchCacheRef.current = { scope, fetchedAt: 0 };
+    if (emojiFetchCacheRef.current.scope !== scope) emojiFetchCacheRef.current = { scope, fetchedAt: 0, retryAfter: 0 };
     if (Date.now() - emojiFetchCacheRef.current.fetchedAt < 180000) {
+      setLoadingEmojis(false);
+      return undefined;
+    }
+    if (Date.now() < emojiFetchCacheRef.current.retryAfter) {
       setLoadingEmojis(false);
       return undefined;
     }
@@ -1051,19 +1117,30 @@ export function ControlDock({
     fetch(apiUrl('/api/bot/emojis'), { headers: { 'x-arc-token': authToken } })
       .then(async (response) => {
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'Could not load app emojis.');
+        if (!response.ok) {
+          const error = new Error(data.error || 'Could not load app emojis.');
+          error.status = response.status;
+          throw error;
+        }
         if (current) {
           const emojis = data.emojis || [];
-          emojiFetchCacheRef.current = { scope, fetchedAt: Date.now() };
+          emojiFetchCacheRef.current = { scope, fetchedAt: Date.now(), retryAfter: 0 };
           setAppEmojis(emojis);
           onEmojisChange?.(emojis);
           setEmojiLimit(data.limit || 2000);
         }
       })
-      .catch((error) => { if (current) setEmojiError(error.message); })
+      .catch((error) => {
+        if (!current) return;
+        emojiFetchCacheRef.current = {
+          ...emojiFetchCacheRef.current,
+          retryAfter: error.status === 401 ? Number.POSITIVE_INFINITY : Date.now() + 60000
+        };
+        setEmojiError(error.status === 401 ? 'Your session has expired. Sign in again to load app emojis.' : error.message);
+      })
       .finally(() => { if (current) setLoadingEmojis(false); });
     return () => { current = false; };
-  }, [isOpen, activeTab, authToken, rateLimitUntil, rateLimitClock, onEmojisChange, emojiCacheScope, botProfile?.application?.id, networkOnline, cachedAppEmojis]);
+  }, [isOpen, activeTab, authToken, rateLimitUntil, rateLimitClock, onEmojisChange, emojiCacheScope, botProfile?.application?.id, networkOnline, cachedAppEmojis, hasBotToken]);
 
   useEffect(() => {
     if (!commandListOpen || !selectedReviewCommand || !authToken) { setSelectedCommandStats(null); return undefined; }
@@ -1155,8 +1232,8 @@ export function ControlDock({
   }, [debugMode]);
 
   useEffect(() => {
-    if (!debugMode && activeTab === 'debug') setActiveTab('console');
-  }, [debugMode, activeTab]);
+    if ((!debugMode && ['debug', 'theme'].includes(activeTab)) || (safeMode && activeTab === 'theme')) setActiveTab('console');
+  }, [debugMode, safeMode, activeTab]);
 
   const updateRendererDebug = (key, value) => onUpdateSettings?.({
     ...settings,
@@ -1670,7 +1747,7 @@ export function ControlDock({
   const uploadEmoji = async () => {
     const normalizedName = emojiName.trim();
     if (!/^[A-Za-z0-9_]{2,32}$/.test(normalizedName)) { setEmojiError('Use 2–32 letters, numbers, or underscores for the emoji name.'); return; }
-    if (!networkOnline || !emojiImageBase64 || !authToken || appEmojis.length >= emojiLimit || rateLimitUntil > Date.now()) return;
+    if (!networkOnline || !hasBotToken || !emojiImageBase64 || !authToken || appEmojis.length >= emojiLimit || rateLimitUntil > Date.now()) return;
     setUploadingEmoji(true);
     setEmojiUploadProgress(0);
     setEmojiError('');
@@ -1719,6 +1796,8 @@ export function ControlDock({
   const beginResize = (event) => {
     if (isLocked) return;
     event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
     resizeRef.current = { y: event.clientY, height: dockHeightRef.current };
     setIsResizing(true);
   };
@@ -1797,6 +1876,7 @@ export function ControlDock({
           <DockTab tabId="simulator" active={isOpen && activeTab === 'simulator'} onClick={() => openTab('simulator')} icon={Cpu} label="Simulate" />
           <DockTab tabId="tests" active={isOpen && activeTab === 'tests'} onClick={() => openTab('tests')} icon={ShieldCheck} label="Tests" count={regressionTests.filter((item) => item.status === 'fail').length} />
           {debugMode && <DockTab tabId="debug" active={isOpen && activeTab === 'debug'} onClick={() => openTab('debug')} icon={Gauge} label="Debug" />}
+          {debugMode && !safeMode && <DockTab tabId="theme" active={isOpen && activeTab === 'theme'} onClick={() => openTab('theme')} icon={Palette} label="Theme" />}
           <DockTab tabId="hub" active={isOpen && activeTab === 'hub'} onClick={() => openTab('hub')} icon={Smile} label="App" />
         </nav>
         <div className="dock-header-right">
@@ -1818,6 +1898,10 @@ export function ControlDock({
             onCanvasSettingsChange={updateDebugCanvasSetting}
             onResetSettings={resetRendererDebug}
           />
+        </div>}
+
+        {debugMode && !safeMode && <div className="dock-theme-panel" style={{ display: activeTab === 'theme' ? undefined : 'none' }}>
+          <ThemeEditorPanel colorTheme={colorTheme} appearanceMode={appearanceMode} theme={customTheme} onThemeChange={onCustomThemeChange} onOpenTextStudio={onOpenTextStudio} />
         </div>}
 
         {activeTab === 'simulator' && <div className="simulator-panel">
@@ -1991,7 +2075,7 @@ export function ControlDock({
             <div className="emoji-form-grid">
               <label className="dock-field-label">Name<CharacterLimit value={emojiName} maxLength={32}><input className="studio-field" value={emojiName} onChange={(event) => setEmojiName(event.target.value)} placeholder="wave" maxLength={32} /></CharacterLimit></label>
               <label className="emoji-file-button"><Upload size={15} /><span>{emojiFileName || 'Choose image'}</span><input type="file" accept="image/png,image/gif,image/jpeg,image/webp,image/avif" onChange={chooseEmojiFile} /></label>
-              <button className="studio-button studio-button-primary" onClick={uploadEmoji} disabled={!networkOnline || uploadingEmoji || loadingEmojis || !emojiName || !emojiImageBase64 || appEmojis.length >= emojiLimit || isDiscordRateLimited}>{uploadingEmoji ? 'Uploading…' : !networkOnline ? 'Offline' : isDiscordRateLimited ? `Cooldown · ${rateLimitSeconds}s` : 'Upload to app'}</button>
+              <button className="studio-button studio-button-primary" onClick={uploadEmoji} disabled={!networkOnline || !hasBotToken || uploadingEmoji || loadingEmojis || !emojiName || !emojiImageBase64 || appEmojis.length >= emojiLimit || isDiscordRateLimited}>{uploadingEmoji ? 'Uploading…' : !networkOnline ? 'Offline' : !hasBotToken ? 'Add bot token' : isDiscordRateLimited ? `Cooldown · ${rateLimitSeconds}s` : 'Upload to app'}</button>
             </div>
             {uploadingEmoji && <div className="emoji-upload-progress" role="progressbar" aria-label="Emoji upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={emojiUploadProgress}><div><span>Uploading emoji</span><b>{emojiUploadProgress}%</b></div><progress max="100" value={emojiUploadProgress} /></div>}
             <small className="emoji-upload-hint">Static images are fitted to 128 × 128. Animated GIF/WebP must be 128 × 128 and under 256 KiB.</small>
