@@ -261,6 +261,7 @@ export function ComponentsV2Builder({ value = [], focusedBlockId = null, focused
     row.components = [select];
     setExpandedBlockId(row.id);
     onSelectBlock?.(row.id);
+    onSelectComponent?.(select.id);
     onChange?.((current) => insertAfterNestedBlock(current, targetId, row));
   };
   React.useEffect(() => {
