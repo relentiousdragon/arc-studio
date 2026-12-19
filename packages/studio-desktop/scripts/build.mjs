@@ -40,12 +40,7 @@ try {
   const tauriBuildConfig = { bundle: { createUpdaterArtifacts: signingConfigured } };
   let nightlyIconDirectory = null;
   if (releaseChannel === 'nightly') {
-    nightlyIconDirectory = path.join(repoRoot, 'packages', 'studio-desktop', 'src-tauri', 'target', 'nightly-icons');
-    execFileSync(process.execPath, [
-      path.join(path.dirname(fileURLToPath(import.meta.url)), 'create-nightly-icons.mjs'),
-      path.join(repoRoot, 'packages', 'studio-desktop', 'src-tauri', 'icons'),
-      nightlyIconDirectory
-    ], { stdio: 'inherit' });
+    nightlyIconDirectory = path.join(repoRoot, 'packages', 'studio-desktop', 'src-tauri', 'icons', 'nightly');
     tauriBuildConfig.bundle.icon = ['32x32.png', '128x128.png', '128x128@2x.png', 'icon.icns', 'icon.ico']
       .map((name) => path.join(nightlyIconDirectory, name));
   }
