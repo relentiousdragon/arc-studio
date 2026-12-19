@@ -12,12 +12,16 @@ import { getJsonIssues } from '../../core/jsonDiagnostics.js';
 import { replaceNullTemplateValues } from '../../core/templatePreview.js';
 import { getTextLanguage } from '../ui/mediaTypes.js';
 import { highlightMarkdownSourceLine } from './MarkdownSourceView.jsx';
+import { MarkdownPreview } from './MarkdownPreview.jsx';
 
 const CODE_TOKENS = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*.*?\*\/|\/\/.*|--.*|\b\d+(?:\.\d+)?\b|\b(?:const|let|var|function|return|if|else|elif|for|while|class|new|this|import|from|export|default|async|await|try|catch|throw|true|false|null|undefined|None|True|False|def|print|pass|lambda|fn|mut|impl|struct|enum|pub|use|mod|match|self|package|func|defer|chan|range|go|select|void|int|String|boolean|char|long|short|float|double|static|public|private|protected|interface|type|extends|implements|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|CREATE|TABLE|AS|AND|OR|NOT)\b|\b[A-Za-z_$][\w$]*(?=\s*\()|[{}()[\],.;:]|[=+*/<>!-]+)/gi;
 const JSON_TOKENS = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b|[{}\[\],:]/g;
 const MARKUP_TOKENS = /<!--[\s\S]*?-->|<\/?[A-Za-z][\w:.-]*|\/?>|[A-Za-z_:][\w:.-]*(?=\s*=)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|=|&(?:#[\da-f]+|#\d+|[A-Za-z][\w]+);/gi;
 const CSS_TOKENS = /\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#[\da-f]{3,8}\b|@[A-Za-z_-][\w-]*|\b\d+(?:\.\d+)?(?:%|[A-Za-z]+)?\b|[A-Za-z_-][\w-]*|[{}()[\]:;,]/gi;
 const CONFIG_TOKENS = /#.*|;.*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|-?\b\d+(?:\.\d+)?\b|\b(?:true|false|null|yes|no|on|off)\b|[:=\[\]{},]/gi;
+const GLSL_TOKENS = /\/\*.*?\*\/|\/\*.*$|\/\/.*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#[ \t]*[A-Za-z_]\w*|\b(?:0x[\da-f]+|(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fFuU]?)\b|[A-Za-z_]\w*|(?:>>=|<<=|==|!=|<=|>=|&&|\|\||\+\+|--|[-+*/%<>=!&|^~?:]+)|[{}()[\],.;]/gi;
+const GLSL_KEYWORDS = new Set(['attribute', 'break', 'case', 'centroid', 'const', 'continue', 'default', 'discard', 'do', 'else', 'flat', 'for', 'if', 'in', 'inout', 'invariant', 'layout', 'mediump', 'highp', 'lowp', 'noperspective', 'out', 'patch', 'precision', 'precise', 'return', 'sample', 'smooth', 'struct', 'switch', 'uniform', 'varying', 'void', 'while']);
+const GLSL_TYPES = new Set(['bool', 'int', 'uint', 'float', 'double', 'vec2', 'vec3', 'vec4', 'ivec2', 'ivec3', 'ivec4', 'uvec2', 'uvec3', 'uvec4', 'bvec2', 'bvec3', 'bvec4', 'mat2', 'mat3', 'mat4', 'mat2x2', 'mat2x3', 'mat2x4', 'mat3x2', 'mat3x3', 'mat3x4', 'mat4x2', 'mat4x3', 'mat4x4', 'sampler2D', 'samplerCube', 'sampler3D', 'sampler2DArray', 'isampler2D', 'usampler2D']);
 //
 function highlightJson(line) {
   const tokens = [];
@@ -159,6 +163,40 @@ function highlightCsv(line) {
   });
 }
 
+function highlightGlsl(line, state) {
+  const tokens = [];
+  let cursor = 0;
+  if (state.inBlockComment) {
+    const end = line.indexOf('*/');
+    if (end < 0) return <span className="syntax-comment">{line || ' '}</span>;
+    tokens.push(<span key="continued-comment" className="syntax-comment">{line.slice(0, end + 2)}</span>);
+    cursor = end + 2;
+    state.inBlockComment = false;
+  }
+  GLSL_TOKENS.lastIndex = cursor;
+  for (const match of line.matchAll(GLSL_TOKENS)) {
+    const token = match[0];
+    const start = match.index ?? cursor;
+    if (start > cursor) tokens.push(line.slice(cursor, start));
+    let type = '';
+    if (token.startsWith('//') || token.startsWith('/*')) {
+      type = 'comment';
+      if (token.startsWith('/*') && !token.endsWith('*/')) state.inBlockComment = true;
+    } else if (token.startsWith('"') || token.startsWith("'")) type = 'string';
+    else if (token.startsWith('#') || GLSL_KEYWORDS.has(token)) type = 'keyword';
+    else if (/^(?:true|false)$/.test(token)) type = 'literal';
+    else if (/^(?:0x[\da-f]+|(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fFuU]?)$/i.test(token)) type = 'number';
+    else if (GLSL_TYPES.has(token)) type = 'type';
+    else if (/^gl_[A-Za-z0-9_]+$/.test(token)) type = 'builtin';
+    else if (/^[A-Za-z_]/.test(token) && /^\s*\(/.test(line.slice(start + token.length))) type = 'function';
+    else if (!/^[A-Za-z_]/.test(token)) type = 'punctuation';
+    tokens.push(type ? <span key={`${start}-${token}`} className={`syntax-${type}`}>{token}</span> : token);
+    cursor = start + token.length;
+  }
+  if (cursor < line.length) tokens.push(line.slice(cursor));
+  return tokens.length ? tokens : line || ' ';
+}
+
 function highlightCode(line, language) {
   if (language === 'diff') {
     const kind = line.startsWith('+') ? 'diff-added' : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-meta' : '';
@@ -185,19 +223,21 @@ function highlightCode(line, language) {
   return tokens.length ? tokens : ' ';
 }
 
-function highlightSourceLine(line, language) {
+function highlightSourceLine(line, language, glslState) {
   if (language === 'json' || language === 'jsonl') return highlightJson(line);
   if (language === 'html' || language === 'xml') return highlightMarkup(line);
   if (language === 'css') return highlightCss(line);
   if (language === 'yaml' || language === 'toml' || language === 'ini') return highlightConfig(line);
   if (language === 'csv') return highlightCsv(line);
   if (language === 'markdown') return highlightMarkdownSourceLine(line);
+  if (language === 'glsl') return highlightGlsl(line, glslState);
   return highlightCode(line, language);
 }
 
 function buildHighlightedLines(text, isJson, sourceLanguage = '') {
   let language = '';
   let inFence = false;
+  const glslState = { inBlockComment: false };
   return String(text ?? '').split('\n').map((line, index, allLines) => {
     const fence = line.match(/^\s*```([^`]*)$/);
     if (fence && !inFence) {
@@ -205,6 +245,7 @@ function buildHighlightedLines(text, isJson, sourceLanguage = '') {
       const end = allLines.findIndex((candidate, candidateIndex) => candidateIndex > index && /^\s*```\s*$/.test(candidate));
       language = explicit || inferDiscordCodeLanguage(allLines.slice(index + 1, end < 0 ? allLines.length : end).join('\n'));
       inFence = true;
+      glslState.inBlockComment = false;
       return { content: <span className="syntax-fence">{line || ' '}</span>, isCode: true };
     }
     if (inFence && /^\s*```\s*$/.test(line)) {
@@ -213,13 +254,13 @@ function buildHighlightedLines(text, isJson, sourceLanguage = '') {
     }
     const detectedLanguage = sourceLanguage || (isJson ? 'json' : '');
     return {
-      content: inFence ? highlightSourceLine(line, language) : detectedLanguage ? highlightSourceLine(line, detectedLanguage) : highlightMarkdownSourceLine(line),
+      content: inFence ? highlightSourceLine(line, language, glslState) : detectedLanguage ? highlightSourceLine(line, detectedLanguage, glslState) : highlightMarkdownSourceLine(line),
       isCode: inFence || Boolean(detectedLanguage)
     };
   });
 }
 
-export function TextStudioView({ label, contentType = '', value = '', readOnly = false, plainText = false, standaloneTab = false, loading = false, loadError = '', sharedDraft, remoteCursors = [], collaborators = [], appEmojis = [], graphVariables = [], templateValuePaths = [], templateSuggestions = [], templateFunctions = [], connectedTemplateArguments = [], templatePreviewValues = {}, maxLength, desktopMode = false, requestConfirmation, initialViewState = null, onViewStateChange, onApply, onClose, onDraftChange, onCursorChange }) {
+export function TextStudioView({ label, contentType = '', language = '', value = '', readOnly = false, plainText = false, standaloneTab = false, loading = false, loadError = '', sharedDraft, remoteCursors = [], collaborators = [], appEmojis = [], graphVariables = [], templateValuePaths = [], templateSuggestions = [], templateFunctions = [], connectedTemplateArguments = [], templatePreviewValues = {}, maxLength, desktopMode = false, requestConfirmation, initialViewState = null, onViewStateChange, onApply, onClose, onDraftChange, onCursorChange }) {
   const [draft, setDraft] = useState(String(value ?? ''));
   const [cursorOffset, setCursorOffset] = useState(initialViewState?.cursorOffset || 0);
   const [activePane, setActivePane] = useState(initialViewState?.activePane || 'editor');
@@ -276,7 +317,7 @@ export function TextStudioView({ label, contentType = '', value = '', readOnly =
   const largeFileMode = lines.length > 2500 || draft.length > 200000;
   const blocks = useMemo(() => plainText || largeFileMode ? [] : countDiscordCodeBlocks(draft), [draft, largeFileMode, plainText]);
   const characterCount = useMemo(() => largeFileMode ? draft.length : Array.from(draft).length, [draft, largeFileMode]);
-  const sourceLanguage = useMemo(() => getTextLanguage({ filename: label, contentType }), [label, contentType]);
+  const sourceLanguage = useMemo(() => language || getTextLanguage({ filename: label, contentType }), [contentType, label, language]);
   const useHighlightLayer = !largeFileMode && (!plainText || Boolean(sourceLanguage));
   const jsonBlock = useMemo(() => plainText || largeFileMode || sourceLanguage ? null : /(```json[^\n]*\n)([\s\S]*?)(```)/i.exec(draft), [draft, largeFileMode, plainText, sourceLanguage]);
   const isJson = useMemo(() => !largeFileMode && (sourceLanguage === 'json' || (!plainText && (/json/i.test(label) || Boolean(jsonBlock) || /^[\s\uFEFF]*[\[{]/.test(draft)))), [draft, jsonBlock, label, largeFileMode, plainText, sourceLanguage]);
@@ -589,7 +630,7 @@ export function TextStudioView({ label, contentType = '', value = '', readOnly =
       <div className="discord-text-studio-title"><div><strong>Text editor</strong>{readOnly && <span className="read-only-badge">Locked (Read only)</span>}</div>
         {!plainText && <div className="discord-text-studio-tabs" role="tablist" aria-label="Text editor panes">
           <button type="button" role="tab" aria-selected={activePane === 'editor'} className={activePane === 'editor' ? 'is-active' : ''} onClick={() => { setActivePane('editor'); requestAnimationFrame(() => editorRef.current?.focus()); }}>Editor</button>
-          <button type="button" role="tab" aria-selected={activePane === 'preview'} className={activePane === 'preview' ? 'is-active' : ''} onClick={() => setActivePane('preview')}>Template preview</button>
+          <button type="button" role="tab" aria-selected={activePane === 'preview'} className={activePane === 'preview' ? 'is-active' : ''} onClick={() => setActivePane('preview')}>{sourceLanguage === 'markdown' ? 'Preview' : 'Template preview'}</button>
         </div>}
         {collaborators.length > 0 && <div className="studio-collaborators" title={collaborators.map((peer) => peer.username).join(', ')} aria-label={`Editing with ${collaborators.map((peer) => peer.username).join(', ')}`}>{collaborators.slice(0, 5).map((peer) => <span key={peer.userId} style={{ '--collaborator-color': peer.color }}>{peer.username.slice(0, 1).toUpperCase()}</span>)}</div>}</div>
       <div className="discord-text-studio-actions">{!readOnly && <button type="button" className="discord-text-studio-apply" onClick={apply}>Apply</button>}<button type="button" className="discord-text-studio-close" onClick={close} aria-label="Close editor"><X size={16} /></button></div>
@@ -633,9 +674,9 @@ export function TextStudioView({ label, contentType = '', value = '', readOnly =
             <EditorMinimap text={draft} lines={lines} simplified={largeFileMode} language={sourceLanguage} isJson={isJson} jsonIssueLines={jsonIssueLines} searchMatches={largeFileMode ? [] : searchMatches} searchOpen={searchOpen && !largeFileMode} scrollTop={scrollMetrics.top} scrollHeight={scrollMetrics.height} viewHeight={scrollMetrics.view} editorLineHeight={22} onScrollTo={scrollEditorTo} />
           </>}
     </div>
-    {activePane === 'preview' && <div className="discord-text-studio-preview-pane" role="tabpanel" aria-label="Template preview">
+    {activePane === 'preview' && <div className="discord-text-studio-preview-pane" role="tabpanel" aria-label={sourceLanguage === 'markdown' ? 'Markdown preview' : 'Template preview'}>
       {!containsTemplate && <p className="discord-text-studio-preview-note">This text has no template placeholders</p>}
-      <div className="discord-text-studio-preview-shell">
+      {sourceLanguage === 'markdown' ? <div className="discord-text-studio-markdown-preview"><MarkdownPreview value={previewText} label="Rendered Markdown preview" /></div> : <div className="discord-text-studio-preview-shell">
         <div className="discord-text-studio-preview-scroll" ref={previewScrollRef} onScroll={syncPreviewScroll}>
           <div className="discord-text-studio-preview-body">
             <div className="discord-text-studio-gutter" aria-hidden="true">{previewLines.map((_, index) => <span key={index} className={jsonIssueLines.has(index + 1) ? 'is-invalid-line' : undefined}>{index + 1}</span>)}</div>
@@ -643,7 +684,7 @@ export function TextStudioView({ label, contentType = '', value = '', readOnly =
           </div>
         </div>
         <EditorMinimap text={previewText} language={sourceLanguage} isJson={isJson} jsonIssueLines={jsonIssueLines} searchMatches={[]} searchOpen={false} scrollTop={previewScrollMetrics.top} scrollHeight={previewScrollMetrics.height} viewHeight={previewScrollMetrics.view} editorLineHeight={22} onScrollTo={scrollPreviewTo} />
-      </div>
+      </div>}
     </div>}
     <footer className="discord-text-studio-footer"><TemplateSyntaxHelp connectedArguments={connectedTemplateArguments} desktopMode={desktopMode} /><span className={maxLength && characterCount > maxLength ? 'is-over-limit' : ''}>{characterCount.toLocaleString()}{maxLength ? ` / ${maxLength.toLocaleString()} chars` : ' chars'}</span><span>{jsonError ? <em className="text-editor-json-error" role="status">{jsonError}</em> : isJson ? 'Valid JSON' : `${lines.length.toLocaleString()} lines${blocks.length ? ` · ${blocks.length} code ${blocks.length === 1 ? 'block' : 'blocks'}` : ''}`}</span>{isJson && !readOnly && <button type="button" className="text-editor-format-json" disabled={Boolean(jsonError)} onClick={formatJson}>Format JSON</button>}</footer>
     <Modal isOpen={discardPromptOpen} onClose={() => { setDiscardPromptOpen(false); notifyStudioSwitchCancelled(); }} title="Discard text changes?" subtitle="These edits have not been applied." footer={<><Button variant="secondary" onClick={() => { setDiscardPromptOpen(false); notifyStudioSwitchCancelled(); }}>Keep editing</Button><Button variant="danger" onClick={onClose}>Discard changes</Button></>}><p className="close-graph-copy">Your graph or variable stays unchanged until you choose Apply.</p></Modal>
