@@ -89,6 +89,7 @@ export class Client extends EventEmitter {
     this.gatewayBindings = [];
     this.user = null;
     this.readyAt = null;
+    this.gatewayInfo = null;
     this.presence = { since: null, activities: [], status: 'online', afk: false };
   }
 
@@ -102,12 +103,30 @@ export class Client extends EventEmitter {
     if (!this.token) throw new Error('A valid Discord Bot Token must be provided to login.');
 
     this.disposeGateway();
+    this.gatewayInfo = null;
     this.rest.setToken(this.token);
+
+    const gatewayInfo = await this.rest.getGatewayBot();
+    if (!gatewayInfo || typeof gatewayInfo.url !== 'string' || !gatewayInfo.url) {
+      throw new Error('Discord did not return a Gateway URL for this bot.');
+    }
+    const remainingSessions = Number(gatewayInfo.session_start_limit?.remaining);
+    if (Number.isFinite(remainingSessions) && remainingSessions <= 0) {
+      const resetAfterMs = Number(gatewayInfo.session_start_limit?.reset_after);
+      const resetMinutes = Number.isFinite(resetAfterMs) && resetAfterMs > 0
+        ? Math.ceil(resetAfterMs / 60000)
+        : null;
+      throw new Error(`Discord has no Gateway identify sessions remaining${resetMinutes ? `. Try again in about ${resetMinutes} minutes` : '.'}`);
+    }
+    this.gatewayInfo = gatewayInfo;
+    this.emit('gatewayInfo', gatewayInfo);
 
     const shard = new GatewayShard({
       token: this.token,
       intents: this.intents,
-      capabilities: this.capabilities
+      capabilities: this.capabilities,
+      gatewayUrl: gatewayInfo.url,
+      maxConcurrency: gatewayInfo.session_start_limit?.max_concurrency
     });
     this.ws = shard;
     const listen = (eventName, listener) => {
@@ -173,6 +192,7 @@ export class Client extends EventEmitter {
     this.disposeGateway();
     this.user = null;
     this.readyAt = null;
+    this.gatewayInfo = null;
     this.emit('destroy');
   }
 
