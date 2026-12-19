@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Puzzle, Search, X, Plus, Workflow } from 'lucide-react';
+import { ArrowRight, Puzzle, Search, SlidersHorizontal, X, Plus, Workflow } from 'lucide-react';
 import { NodeTypeIcon } from '../nodes/NodeTypeIcon.jsx';
 import { isNodeDefinitionHidden } from '../nodes/nodeDefinitions.js';
 import { createSearchIndex } from './nodeSearch.js';
+import { getEditorSettingsSearchItems } from './settingsSearch.js';
 //
-export function CommandPalette({ isOpen, graphs = [], definitions = [], plugins = [], onClose, onAddNode, onOpenGraph, onOpenPlugin, onGoToNode }) {
+export function CommandPalette({ isOpen, graphs = [], definitions = [], plugins = [], desktopMode = false, localWorkspace = false, externalWorkspace = true, passkeysSupported = false, customTheme = false, cursorTrailAvailable = false, onClose, onAddNode, onOpenGraph, onOpenPlugin, onGoToNode, onOpenSettings }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false);
   const inputRef = useRef(null);
   const resultsRef = useRef(null);
+  const pointerPositionRef = useRef(null);
 
   const allItems = useMemo(() => {
     const definitionsByType = new Map(definitions.map((definition) => [definition.type, definition]));
@@ -47,8 +50,10 @@ export function CommandPalette({ isOpen, graphs = [], definitions = [], plugins 
       pluginMap.set(id, entry);
     }
     const pluginItems = [...pluginMap.values()].map((item) => ({ ...item, detail: `${item.nodeCount} node${item.nodeCount === 1 ? '' : 's'} · installed`, onSelect: () => onOpenPlugin?.(item.pluginId) }));
-    return [...nodeItems, ...instanceItems, ...graphItems, ...pluginItems];
-  }, [definitions, graphs, onAddNode, onGoToNode, onOpenGraph, onOpenPlugin, plugins]);
+    const settingItems = getEditorSettingsSearchItems({ desktopMode, localWorkspace, externalWorkspace, passkeysSupported, customTheme, cursorTrailAvailable })
+      .map((item) => ({ ...item, icon: null, onSelect: () => onOpenSettings?.(item.tab, item.targetId) }));
+    return [...nodeItems, ...instanceItems, ...graphItems, ...pluginItems, ...settingItems];
+  }, [customTheme, cursorTrailAvailable, definitions, desktopMode, externalWorkspace, graphs, localWorkspace, onAddNode, onGoToNode, onOpenGraph, onOpenPlugin, onOpenSettings, passkeysSupported, plugins]);
   const searchIndex = useMemo(() => createSearchIndex(allItems, (item) => [item.label, item.detail, ...item.searchFields]), [allItems]);
   const items = useMemo(() => {
     const rawQuery = query.trim();
@@ -58,9 +63,10 @@ export function CommandPalette({ isOpen, graphs = [], definitions = [], plugins 
     if (!needle) {
       const candidates = commandKind ? allItems.filter((item) => item.kind === commandKind) : allItems;
       if (commandKind) return candidates.slice(0, 80);
+      const settingSuggestions = candidates.filter((item) => item.kind === 'setting' && ['appearance', 'canvas-quality', 'debug-mode'].includes(item.targetId)).slice(0, 3);
       const suggestedNodes = candidates.filter((node) => node.kind === 'add').slice(0, 5);
       const graphNodes = candidates.filter((node) => node.kind === 'instance').slice(0, 5);
-      return [...suggestedNodes, ...graphNodes];
+      return [...settingSuggestions, ...suggestedNodes, ...graphNodes];
     }
     return searchIndex.search(needle, 80, (item) => !commandKind || item.kind === commandKind).map((entry) => entry.item);
   }, [allItems, query, searchIndex]);
@@ -79,6 +85,8 @@ export function CommandPalette({ isOpen, graphs = [], definitions = [], plugins 
     if (!isOpen) return undefined;
     setQuery('');
     setActiveIndex(0);
+    setKeyboardNavigation(false);
+    pointerPositionRef.current = null;
     const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 40);
     return () => window.clearTimeout(focusTimer);
   }, [isOpen]);
@@ -87,8 +95,8 @@ export function CommandPalette({ isOpen, graphs = [], definitions = [], plugins 
     if (!isOpen) return undefined;
     const onKeyDown = (event) => {
       if (event.key === 'Escape') { event.preventDefault(); onClose?.(); }
-      if (event.key === 'ArrowDown') { event.preventDefault(); setActiveIndex((value) => Math.min(value + 1, items.length - 1)); }
-      if (event.key === 'ArrowUp') { event.preventDefault(); setActiveIndex((value) => Math.max(value - 1, 0)); }
+      if (event.key === 'ArrowDown') { event.preventDefault(); setKeyboardNavigation(true); setActiveIndex((value) => Math.min(value + 1, items.length - 1)); }
+      if (event.key === 'ArrowUp') { event.preventDefault(); setKeyboardNavigation(true); setActiveIndex((value) => Math.max(value - 1, 0)); }
       if (event.key === 'Enter' && items[activeIndex] && !items[activeIndex].disabled) { event.preventDefault(); items[activeIndex].onSelect?.(); onClose?.(); }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -103,30 +111,42 @@ export function CommandPalette({ isOpen, graphs = [], definitions = [], plugins 
     option?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [activeIndex, isOpen, items]);
 
+  const handlePointerMove = (event) => {
+    if (event.pointerType === 'touch') return;
+    const position = { x: event.clientX, y: event.clientY };
+    const previous = pointerPositionRef.current;
+    pointerPositionRef.current = position;
+    if (previous && previous.x === position.x && previous.y === position.y) return;
+    if (!previous && !event.movementX && !event.movementY) return;
+    setKeyboardNavigation(false);
+    const option = event.target instanceof Element ? event.target.closest('.command-palette-result') : null;
+    if (option && resultsRef.current?.contains(option)) setActiveIndex(Number(option.dataset.paletteIndex));
+  };
+
   if (!isOpen) return null;
 
   let index = -1;
-  return <div className="dialog-scrim command-palette-scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose?.()}>
-    <section className="command-palette" role="dialog" aria-modal="true" aria-label="Search ARC Studio">
-      <div className="command-palette-search"><Search size={17} /><input ref={inputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search… · ! nodes · @ nodes in graphs · # graphs" aria-label="Search graphs, nodes, and plugins. Use exclamation mark for nodes, at sign for nodes in graphs, or number sign for graphs." /><kbd>⌘ K</kbd><button type="button" onClick={onClose} aria-label="Close search"><X size={15} /></button></div>
+  return <div className={`dialog-scrim command-palette-scrim${keyboardNavigation ? ' is-keyboard-mode' : ''}`} onMouseDown={(event) => event.target === event.currentTarget && onClose?.()} onPointerMove={handlePointerMove}>
+    <section className={`command-palette${keyboardNavigation ? ' is-keyboard-mode' : ''}`} role="dialog" aria-modal="true" aria-label="Search ARC Studio">
+      <div className="command-palette-search"><Search size={17} /><input ref={inputRef} value={query} onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); setKeyboardNavigation(true); }} placeholder="Search settings, graphs, nodes, and plugins… · ! nodes · @ nodes in graphs · # graphs" aria-label="Search editor settings, graphs, nodes, and plugins. Use exclamation mark for nodes, at sign for nodes in graphs, or number sign for graphs." /><button type="button" onClick={onClose} aria-label="Close search"><X size={15} /></button></div>
       <div ref={resultsRef} className="command-palette-results" role="listbox">
         {groups.map((group) => <div className="command-palette-group" key={group.label}>
           <div className="command-palette-heading">{group.label}</div>
           {group.items.map((item) => {
             index += 1;
             const itemIndex = index;
-            return <button key={item.id} type="button" role="option" aria-selected={activeIndex === itemIndex} className={`command-palette-result ${activeIndex === itemIndex ? 'is-active' : ''} ${item.disabled ? 'is-node-load-failed' : ''}`} disabled={Boolean(item.disabled)} title={item.disabled ? 'Failed to load this node' : undefined} onMouseEnter={() => setActiveIndex(itemIndex)} onClick={() => { item.onSelect?.(); onClose?.(); }}>
+            return <button key={item.id} type="button" role="option" data-palette-index={itemIndex} aria-selected={activeIndex === itemIndex} className={`command-palette-result ${activeIndex === itemIndex ? 'is-active' : ''} ${item.disabled ? 'is-node-load-failed' : ''}`} disabled={Boolean(item.disabled)} title={item.disabled ? 'Failed to load this node' : undefined} onMouseEnter={() => { if (!keyboardNavigation) setActiveIndex(itemIndex); }} onClick={() => { item.onSelect?.(); onClose?.(); }}>
               <span className={`command-palette-item-icon ${item.kind === 'add' ? 'is-node' : ''}`}>
-                {item.icon ? <NodeTypeIcon type={item.icon.type} color={item.icon.color} size={15} /> : item.kind === 'plugin' ? <Puzzle size={15} /> : <Workflow size={15} />}
+                {item.kind === 'setting' ? <SlidersHorizontal size={15} /> : item.icon ? <NodeTypeIcon type={item.icon.type} color={item.icon.color} size={15} /> : item.kind === 'plugin' ? <Puzzle size={15} /> : <Workflow size={15} />}
               </span>
               <span className="command-palette-copy"><strong>{item.label}</strong><small>{item.detail}</small></span>
-              <span className="command-palette-action" title={item.kind === 'add' ? 'Add node' : item.kind === 'instance' ? 'Go to node' : item.kind === 'graph' ? 'Open graph' : 'Open plugin store'} aria-label={item.kind === 'add' ? 'Add node' : 'Go to'}>
+              <span className="command-palette-action" title={item.kind === 'setting' ? 'Open setting' : item.kind === 'add' ? 'Add node' : item.kind === 'instance' ? 'Go to node' : item.kind === 'graph' ? 'Open graph' : 'Open plugin store'} aria-label={item.kind === 'setting' ? 'Open setting' : item.kind === 'add' ? 'Add node' : 'Go to'}>
                 {item.kind === 'add' ? <Plus size={15} /> : <ArrowRight size={15} />}
               </span>
             </button>;
           })}
         </div>)}
-        {!items.length && <div className="command-palette-empty">No matching graphs, nodes, or plugins.</div>}
+        {!items.length && <div className="command-palette-empty">No matching settings, graphs, nodes, or plugins.</div>}
       </div>
       <footer className="command-palette-footer"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Open or add</span><span><kbd>esc</kbd> Close</span></footer>
     </section>
