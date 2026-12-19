@@ -684,7 +684,7 @@ function validateRegistry(registry, defaultRepository) {
     ids.add(entry.id);
     if (!String(entry.name || '').trim() || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(entry.version || '')) throw new Error(`Plugin ${entry.id} needs a name and valid SemVer version.`);
     if (entry.arcApiVersion !== 1) throw new Error(`Plugin ${entry.id} requires an unsupported ARC plugin API version.`);
-    if (!/^[a-f0-9]{40}$/i.test(entry.commit || '') || !/^[a-f0-9]{64}$/i.test(entry.sha256 || '')) throw new Error(`Plugin ${entry.id} needs a full commit SHA and SHA-256 digest.`);
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(entry.commit || '') || !/^[a-f0-9]{64}$/i.test(entry.sha256 || '')) throw new Error(`Plugin ${entry.id} needs a full commit SHA-1 or SHA-256 and SHA-256 digest.`);
     const repository = normalizeRepositoryUrl(entry.repositoryUrl || entry.repository || defaultRepository.url);
     const hostAdapterPath = `adapters/${entry.id.startsWith('arc.') ? entry.id.slice(4) : entry.id}/arc-plugin.json`;
     const validPath = kind === 'graph-pack'
