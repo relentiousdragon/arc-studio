@@ -992,7 +992,7 @@ function renderCanvasFindText(value, findOptions, currentNode = false) {
   return parts;
 }
 
-function renderSchemaControls(node, controls, update, connectedInputIds, graphVariables = [], callableGraphs = []) {
+function renderSchemaControls(node, controls, update, connectedInputIds, graphVariables = [], callableGraphs = [], wrapInConfig = true) {
   if (!Array.isArray(controls) || controls.length === 0) return null;
   const visibleControls = controls.filter((control) => {
     if (connectedInputIds.has(control.inputId || control.key)) return false;
@@ -1003,7 +1003,7 @@ function renderSchemaControls(node, controls, update, connectedInputIds, graphVa
   });
   if (!visibleControls.length) return null;
 
-  return <div className="node-config node-config-stack">
+  const content = <>
     {visibleControls.map((control, index) => {
       if (control.type === 'hint') return <span key={`hint-${index}`} className="node-config-hint">{control.text}</span>;
       const value = node.data?.[control.key] ?? control.defaultValue;
@@ -1074,7 +1074,8 @@ function renderSchemaControls(node, controls, update, connectedInputIds, graphVa
       }
       return null;
     })}
-  </div>;
+  </>;
+  return wrapInConfig ? <div className="node-config node-config-stack">{content}</div> : content;
 }
 
 function renderNodeConfig(node, nodeDef, update, graphVariables, callableGraphs, selectedVariable, onOpenVariables, onOpenEmbedStudio, onOpenTextStudio, onOpenPermissionStudio, onOpenSlashCommandStudio, onOpenModalStudio, connectedInputIds, appEmojis, authToken, modalFieldOptions, templatePreviewValues, componentsV2SourceConnected = false, templatePaths = [], incomingConnections = null, nodeById = null, nodeDefinitionsById = null, mediaAssets = [], onUploadMedia, onLoadMediaContent) {
@@ -1082,6 +1083,30 @@ function renderNodeConfig(node, nodeDef, update, graphVariables, callableGraphs,
   const templateFunctions = (callableGraphs || [])
     .filter((graph) => graph?.graphType === 'function' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(graph.name || '') && !isReservedTemplateRoot(graph.name))
     .map((graph) => ({ name: graph.name, label: `${graph.name}()` }));
+  if (node.type === 'data_project_media') {
+    const selectedAsset = mediaAssets.find((asset) => asset.id === node.data?.asset_id);
+    return <div className="node-config node-config-stack">
+      {!isConnected('asset_id') && <>
+        <SingleMediaPicker
+          value={node.data?.asset_id || ''}
+          mediaAssets={mediaAssets}
+          onUploadMedia={onUploadMedia}
+          onLoadMediaContent={onLoadMediaContent}
+          onChange={(assetId) => update('asset_id', assetId)}
+          label="Project Media"
+        />
+        {selectedAsset && <button type="button" className="node-config-action" onPointerDown={(event) => event.stopPropagation()} onClick={() => update('asset_id', '')}>Clear selection</button>}
+      </>}
+      {isConnected('asset_id') && <span className="node-config-hint">The connected media ID is resolved against this project.</span>}
+      <span className="node-config-hint">Only the media ID is saved in the graph. File bytes are read only when a downstream node needs them.</span>
+    </div>;
+  }
+  if (node.type === 'action_media_to_base64') {
+    return <div className="node-config node-config-stack">
+      {renderSchemaControls(node, nodeDef.editorControls, update, connectedInputIds, graphVariables, callableGraphs, false)}
+      <span className="node-config-hint">Connect a Media ID from a Project Media node. The file is read at runtime and omitted from debug traces.</span>
+    </div>;
+  }
   if (node.type === 'branch_switch') {
     const cases = nodeDef.inputs.filter((pin) => /^case_\d+$/.test(pin.id));
     return <div className="node-config node-config-stack">
@@ -1141,6 +1166,61 @@ function renderNodeConfig(node, nodeDef, update, graphVariables, callableGraphs,
   const serverOptions = [...(nodeById?.values?.() || [])]
     .filter((item) => item.type === 'action_web_server_start')
     .map((item) => ({ value: item.id, label: `${item.label || 'Web Server'} · ${item.id.slice(0, 8)}` }));
+  if (node.type === 'action_modify_server_profile' || node.type === 'action_modify_guild_appearance') {
+    const isServerProfile = node.type === 'action_modify_server_profile';
+    const imageInputs = isServerProfile
+      ? [
+          { id: 'avatar', label: 'Server Avatar', clearId: 'clear_avatar' },
+          { id: 'banner', label: 'Server Banner', clearId: 'clear_banner' }
+        ]
+      : [
+          { id: 'icon', label: 'Server Icon', clearId: 'clear_icon' },
+          { id: 'banner', label: 'Server Banner', clearId: 'clear_banner' }
+        ];
+    const imageField = ({ id, label, clearId }) => <>
+      {!isConnected(id) && <SingleMediaPicker
+        value={node.data?.[id] || ''}
+        label={label}
+        imageOnly
+        allowUrl
+        mediaAssets={mediaAssets}
+        onUploadMedia={onUploadMedia}
+        onLoadMediaContent={onLoadMediaContent}
+        onChange={(value) => {
+          update(id, value);
+          if (!isConnected(clearId) && node.data?.[clearId]) update(clearId, false);
+        }}
+      />}
+      {!isConnected(clearId) && <FallbackCheckbox
+        label={`Clear ${label}`}
+        checked={Boolean(node.data?.[clearId])}
+        onChange={(checked) => {
+          update(clearId, checked);
+          if (checked && !isConnected(id)) update(id, '');
+        }}
+      />}
+    </>;
+    return <div className="node-config node-config-stack">
+      {templateInput('guild_id', 'Server ID', { maxLength: 22, placeholder: 'Discord server ID' })}
+      {isServerProfile && templateInput('nickname', 'Nickname (optional)', { maxLength: 32, placeholder: 'Leave blank to keep the current nickname' })}
+      {imageInputs.map((field) => <React.Fragment key={field.id}>{imageField(field)}</React.Fragment>)}
+      {isServerProfile && <>
+        {templateInput('bio', 'Bio (optional)', { maxLength: 190, placeholder: 'Leave blank to keep the current bio' })}
+        {!isConnected('clear_bio') && <FallbackCheckbox
+          label="Clear Bio"
+          checked={Boolean(node.data?.clear_bio)}
+          onChange={(checked) => {
+            update('clear_bio', checked);
+            if (checked && !isConnected('bio')) update('bio', '');
+          }}
+        />}
+      </>}
+      {templateInput('reason', isServerProfile ? 'Audit Log Reason (optional)' : 'Audit Log Reason', { maxLength: 512, placeholder: 'Optional reason recorded in the audit log' })}
+      <span className="node-config-hint">{isServerProfile
+        ? 'Changes the bot’s profile in this server. Select project images, paste an image URL, or connect image values.'
+        : 'Changes the server’s own icon or banner. Select project images, paste an image URL, or connect image values.'}</span>
+    </div>;
+  }
   if (node.type === 'action_deploy_slash_commands') {
     const commandOptions = (callableGraphs || []).filter((graph) => graph?.enabled !== false).flatMap((graph) => (graph.nodes || [])
       .filter((item) => ['event_slash_command', 'event_user_command', 'event_message_command'].includes(item.type))
@@ -2347,7 +2427,7 @@ function uniqueAttachmentFilename(filename, files) {
   return `attachment-${Date.now()}-${original}`.slice(0, 120);
 }
 
-function SingleMediaPicker({ value = '', mediaAssets = [], onUploadMedia, onLoadMediaContent, onChange }) {
+function SingleMediaPicker({ value = '', mediaAssets = [], onUploadMedia, onLoadMediaContent, onChange, label = 'Project Media File', imageOnly = false, allowUrl = false }) {
   const [mediaPickerOpen, setMediaPickerOpen] = React.useState(false);
   const [mediaPickerFilter, setMediaPickerFilter] = React.useState('all');
   const [mediaPickerQuery, setMediaPickerQuery] = React.useState('');
@@ -2359,12 +2439,15 @@ function SingleMediaPicker({ value = '', mediaAssets = [], onUploadMedia, onLoad
   const [fileDropActive, setFileDropActive] = React.useState(false);
   const pickerContextMenuRef = React.useRef(null);
   const fileInputRef = React.useRef(null);
-  const selectedAsset = mediaAssets.find((asset) => asset?.id === value) || null;
+  const selectedAsset = mediaAssets.find((asset) => asset?.id === value && (!imageOnly || mediaKind(asset) === 'image')) || null;
+  const isPreviewableAsset = (asset) => imageOnly
+    ? mediaKind(asset) === 'image'
+    : ['image', 'audio', 'video'].includes(mediaKind(asset));
 
   const filteredMedia = mediaAssets.filter((asset) => {
     const kind = mediaKind(asset);
     const name = `${asset.filename || ''} ${asset.contentType || ''}`.toLowerCase();
-    const matchesFilter = mediaPickerFilter === 'all' || kind === mediaPickerFilter || (mediaPickerFilter === 'files' && kind === 'file');
+    const matchesFilter = imageOnly ? kind === 'image' : mediaPickerFilter === 'all' || kind === mediaPickerFilter || (mediaPickerFilter === 'files' && kind === 'file');
     return matchesFilter && name.includes(mediaPickerQuery.trim().toLowerCase());
   });
 
@@ -2380,9 +2463,17 @@ function SingleMediaPicker({ value = '', mediaAssets = [], onUploadMedia, onLoad
   }, [autoSelectedFirst, filteredMedia, selectedAsset]);
 
   const uploadFiles = async (fileList) => {
-    const selected = Array.from(fileList || []);
+    let selected = Array.from(fileList || []);
     if (!onUploadMedia) { setError('Media uploads are unavailable right now.'); return; }
     if (!selected.length) return;
+    const rejected = imageOnly
+      ? selected.filter((file) => mediaKind({ filename: file.name, contentType: file.type }) !== 'image')
+      : [];
+    if (rejected.length) {
+      setError('Choose a supported image file such as PNG, JPEG, GIF, WebP, or AVIF.');
+      selected = selected.filter((file) => !rejected.includes(file));
+      if (!selected.length) return;
+    }
     const uploaded = [];
     const failed = [];
     for (const file of selected) {
@@ -2394,7 +2485,9 @@ function SingleMediaPicker({ value = '', mediaAssets = [], onUploadMedia, onLoad
       setAutoSelectedFirst(false);
       setMediaPickerOpen(false);
     }
-    setError(failed.length ? `${failed[0].message || 'Upload failed.'}${failed.length > 1 ? ` (${failed.length} files failed.)` : ''}` : '');
+    setError(failed.length
+      ? `${failed[0].message || 'Upload failed.'}${failed.length > 1 ? ` (${failed.length} files failed.)` : ''}`
+      : rejected.length ? 'Unsupported files were skipped. Choose a supported image file such as PNG, JPEG, GIF, WebP, or AVIF.' : '');
   };
   const onFiles = (event) => { const selected = event.target.files; event.target.value = ''; void uploadFiles(selected); };
   const handleFileDragOver = (event) => {
@@ -2444,7 +2537,7 @@ function SingleMediaPicker({ value = '', mediaAssets = [], onUploadMedia, onLoad
     if (!['image', 'audio', 'video'].includes(kind)) return;
     let full = asset;
     if (!full.data && onLoadMediaContent) full = await onLoadMediaContent(asset).catch(() => asset);
-    const previewList = mediaAssets.filter((item) => ['image', 'audio', 'video'].includes(mediaKind(item)));
+    const previewList = mediaAssets.filter(isPreviewableAsset);
     const nextAsset = { ...asset, ...full, data: full.data || asset.preview || '', id: asset.id, filename: asset.filename };
     setMediaPreview(nextAsset);
     setPickerContextMenu(null);
@@ -2455,38 +2548,48 @@ function SingleMediaPicker({ value = '', mediaAssets = [], onUploadMedia, onLoad
     setMediaPreview({ ...nextAsset, __previewList: previewList });
   };
 
-  return <FallbackField label="Project Media File">
-    <div className="node-attachment-picker" onPointerDown={(event) => event.stopPropagation()}>
-      <button type="button" className="node-attachment-choose node-attachment-choose--wide" onClick={() => { setMediaPickerFilter('all'); setAutoSelectedFirst(true); setMediaPickerOpen(true); }}>
-        {selectedAsset ? `Choose file • ${selectedAsset.filename}` : 'Choose file'}
-      </button>
-      <input ref={fileInputRef} className="node-attachment-file-input" type="file" onChange={onFiles} />
-      {mediaPickerOpen && createPortal(<div className="project-asset-picker-backdrop" role="presentation" onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }} onPointerDown={(event) => { if (event.target === event.currentTarget) setMediaPickerOpen(false); }}>
-        <section className={`project-asset-picker${fileDropActive ? ' is-file-drag-over' : ''}`} role="dialog" aria-modal="true" aria-label="Choose project media" data-arc-media-drop-target onDragOver={handleFileDragOver} onDragLeave={handleFileDragLeave} onDrop={handleFileDrop} onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}>
-          {fileDropActive && <div className="project-media-drop-overlay" aria-live="polite"><Upload size={20} /><span>Drop files to upload</span></div>}
-          <header><div><strong>Choose project media</strong><small>Select a file from this project</small></div><div className="project-asset-picker-header-actions"><button type="button" className="project-media-upload" disabled={!onUploadMedia} onClick={() => fileInputRef.current?.click()}><Upload size={13} /> Upload from device</button><button type="button" onClick={() => setMediaPickerOpen(false)} aria-label="Close media picker"><X size={15} /></button></div></header>
-          <div className="project-asset-picker-tools"><label><Search size={13} /><input autoFocus value={mediaPickerQuery} onChange={(event) => setMediaPickerQuery(event.target.value)} placeholder="Search project files" /></label><AnimatedDropdown ariaLabel="Filter file types" className="project-asset-picker-filter" value={mediaPickerFilter} onChange={setMediaPickerFilter} searchable={false} options={[{ value: 'all', label: 'All supported types' }, { value: 'image', label: 'Images' }, { value: 'video', label: 'Videos' }, { value: 'audio', label: 'Audio' }, { value: 'files', label: 'Other files' }]} /><button type="button" className={mediaPickerView === 'grid' ? 'is-active' : ''} aria-label="Grid view" title="Grid view" onClick={() => setMediaPickerView('grid')}><FileImage size={13} /></button><button type="button" className={mediaPickerView === 'list' ? 'is-active' : ''} aria-label="List view" title="List view" onClick={() => setMediaPickerView('list')}><List size={13} /></button></div>
-          <div className={`project-asset-picker-grid${mediaPickerView === 'list' ? ' is-list' : ''}`}>{orderedMedia.map((asset) => { const kind = mediaKind(asset); const Icon = kind === 'image' ? FileImage : kind === 'video' ? FileVideo : kind === 'audio' ? AudioLines : File; const canPreview = ['image', 'audio', 'video'].includes(kind); return <button type="button" className={`project-asset-picker-card${selectedAsset?.id === asset.id ? ' is-selected' : ''}`} key={asset.id || asset.filename} onContextMenu={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            setPickerContextMenu({ x: event.clientX, y: event.clientY, asset });
-          }} onClick={() => { setAutoSelectedFirst(false); onChange(asset.id); setMediaPickerOpen(false); }} title={'Use ' + asset.filename}><span>{asset.preview && (kind === 'image' || kind === 'video') ? <img src={asset.preview} alt="" /> : <Icon size={23} />} {selectedAsset?.id === asset.id && <i aria-hidden="true">✓</i>}</span><strong>{asset.filename}</strong><small>{asset.contentType || 'File'}{canPreview ? ' • View media' : ''}</small></button>; })}{!orderedMedia.length && <p>{mediaAssets.length ? 'No files match this filter.' : 'No project media yet. Upload files from this window or use the Assets tab.'}</p>}</div>
-        </section>
-      </div>, document.body)}
-      {pickerContextMenu && createPortal(<div ref={pickerContextMenuRef} className="canvas-context-menu attachment-context-menu project-asset-picker-context-menu" role="menu" style={{ left: pickerContextMenu.x, top: pickerContextMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
-        {['image', 'audio', 'video'].includes(mediaKind(pickerContextMenu.asset)) && <button role="menuitem" onClick={() => { void openPickerPreview(pickerContextMenu.asset); }}><span>View media</span></button>}
-        <button role="menuitem" onClick={() => { setAutoSelectedFirst(false); onChange(pickerContextMenu.asset.id); setPickerContextMenu(null); setMediaPickerOpen(false); }}><span>Choose file</span></button>
-      </div>, document.body)}
-      {mediaPreview && <MediaPreviewModal asset={mediaPreview.__previewList ? { ...mediaPreview, id: mediaPreview.id, filename: mediaPreview.filename } : mediaPreview} assets={mediaPreview.__previewList || mediaAssets.filter((item) => ['image', 'audio', 'video'].includes(mediaKind(item)))} onNavigate={async (asset) => {
-        const previewList = mediaAssets.filter((item) => ['image', 'audio', 'video'].includes(mediaKind(item)));
-        const next = previewList.find((item) => item.id === asset.id) || asset;
-        let full = next;
-        if (!full.data && onLoadMediaContent) full = await onLoadMediaContent(next).catch(() => next);
-        setMediaPreview({ ...next, ...full, data: full.data || next.preview || '' });
-      }} onClose={() => setMediaPreview(null)} />}
-      {error && <small className="node-attachment-error" role="alert">{error}</small>}
-    </div>
-  </FallbackField>;
+  return <>
+    <FallbackField label={label}>
+      <div className="node-attachment-picker" onPointerDown={(event) => event.stopPropagation()}>
+        <button type="button" className="node-attachment-choose node-attachment-choose--wide" onClick={() => { setMediaPickerFilter(imageOnly ? 'image' : 'all'); setAutoSelectedFirst(true); setMediaPickerOpen(true); }}>
+          {selectedAsset ? `Choose ${imageOnly ? 'image' : 'file'} • ${selectedAsset.filename}` : `Choose ${imageOnly ? 'image' : 'file'}`}
+        </button>
+        <input ref={fileInputRef} className="node-attachment-file-input" type="file" accept={imageOnly ? 'image/avif,image/gif,image/jpeg,image/png,image/webp,.avif,.gif,.jpg,.jpeg,.png,.webp' : undefined} onChange={onFiles} />
+        {mediaPickerOpen && createPortal(<div className="project-asset-picker-backdrop" role="presentation" onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }} onPointerDown={(event) => { if (event.target === event.currentTarget) setMediaPickerOpen(false); }}>
+          <section className={`project-asset-picker${fileDropActive ? ' is-file-drag-over' : ''}`} role="dialog" aria-modal="true" aria-label={imageOnly ? 'Choose an image from project media' : 'Choose project media'} data-arc-media-drop-target onDragOver={handleFileDragOver} onDragLeave={handleFileDragLeave} onDrop={handleFileDrop} onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}>
+            {fileDropActive && <div className="project-media-drop-overlay" aria-live="polite"><Upload size={20} /><span>Drop files to upload</span></div>}
+            <header><div><strong>Choose {imageOnly ? 'an image' : 'project media'}</strong><small>{imageOnly ? 'Select an image from this project' : 'Select a file from this project'}</small></div><div className="project-asset-picker-header-actions"><button type="button" className="project-media-upload" disabled={!onUploadMedia} onClick={() => fileInputRef.current?.click()}><Upload size={13} /> Upload from device</button><button type="button" onClick={() => setMediaPickerOpen(false)} aria-label="Close media picker"><X size={15} /></button></div></header>
+            <div className="project-asset-picker-tools"><label><Search size={13} /><input autoFocus value={mediaPickerQuery} onChange={(event) => setMediaPickerQuery(event.target.value)} placeholder={imageOnly ? 'Search project images' : 'Search project files'} /></label>{!imageOnly && <AnimatedDropdown ariaLabel="Filter file types" className="project-asset-picker-filter" value={mediaPickerFilter} onChange={setMediaPickerFilter} searchable={false} options={[{ value: 'all', label: 'All supported types' }, { value: 'image', label: 'Images' }, { value: 'video', label: 'Videos' }, { value: 'audio', label: 'Audio' }, { value: 'files', label: 'Other files' }]} />}<button type="button" className={mediaPickerView === 'grid' ? 'is-active' : ''} aria-label="Grid view" title="Grid view" onClick={() => setMediaPickerView('grid')}><FileImage size={13} /></button><button type="button" className={mediaPickerView === 'list' ? 'is-active' : ''} aria-label="List view" title="List view" onClick={() => setMediaPickerView('list')}><List size={13} /></button></div>
+            <div className={`project-asset-picker-grid${mediaPickerView === 'list' ? ' is-list' : ''}`}>{orderedMedia.map((asset) => { const kind = mediaKind(asset); const Icon = kind === 'image' ? FileImage : kind === 'video' ? FileVideo : kind === 'audio' ? AudioLines : File; const canPreview = ['image', 'audio', 'video'].includes(kind); return <button type="button" className={`project-asset-picker-card${selectedAsset?.id === asset.id ? ' is-selected' : ''}`} key={asset.id || asset.filename} onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setPickerContextMenu({ x: event.clientX, y: event.clientY, asset });
+            }} onClick={() => { setAutoSelectedFirst(false); onChange(asset.id); setMediaPickerOpen(false); }} title={'Use ' + asset.filename}><span>{asset.preview && (kind === 'image' || kind === 'video') ? <img src={asset.preview} alt="" /> : <Icon size={23} />} {selectedAsset?.id === asset.id && <i aria-hidden="true">✓</i>}</span><strong>{asset.filename}</strong><small>{asset.contentType || 'File'}{canPreview ? ' • View media' : ''}</small></button>; })}{!orderedMedia.length && <p>{mediaAssets.length ? imageOnly ? 'No project images match your search.' : 'No files match this filter.' : 'No project media yet. Upload files from this window or use the Assets tab.'}</p>}</div>
+          </section>
+        </div>, document.body)}
+        {pickerContextMenu && createPortal(<div ref={pickerContextMenuRef} className="canvas-context-menu attachment-context-menu project-asset-picker-context-menu" role="menu" style={{ left: pickerContextMenu.x, top: pickerContextMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
+          {['image', 'audio', 'video'].includes(mediaKind(pickerContextMenu.asset)) && <button role="menuitem" onClick={() => { void openPickerPreview(pickerContextMenu.asset); }}><span>View media</span></button>}
+          <button role="menuitem" onClick={() => { setAutoSelectedFirst(false); onChange(pickerContextMenu.asset.id); setPickerContextMenu(null); setMediaPickerOpen(false); }}><span>Choose {imageOnly ? 'image' : 'file'}</span></button>
+        </div>, document.body)}
+        {mediaPreview && <MediaPreviewModal asset={mediaPreview.__previewList ? { ...mediaPreview, id: mediaPreview.id, filename: mediaPreview.filename } : mediaPreview} assets={mediaPreview.__previewList || mediaAssets.filter(isPreviewableAsset)} onNavigate={async (asset) => {
+          const previewList = mediaAssets.filter(isPreviewableAsset);
+          const next = previewList.find((item) => item.id === asset.id) || asset;
+          let full = next;
+          if (!full.data && onLoadMediaContent) full = await onLoadMediaContent(next).catch(() => next);
+          setMediaPreview({ ...next, ...full, data: full.data || next.preview || '' });
+        }} onClose={() => setMediaPreview(null)} />}
+        {error && <small className="node-attachment-error" role="alert">{error}</small>}
+      </div>
+    </FallbackField>
+    {allowUrl && <FallbackField label={`${label} URL (optional)`}><input
+      type="url"
+      value={selectedAsset ? '' : String(value || '')}
+      onChange={(event) => onChange(event.target.value)}
+      onPointerDown={(event) => event.stopPropagation()}
+      placeholder="https://... or data:image/..."
+      aria-label={`${label} URL`}
+    /></FallbackField>}
+  </>;
 }
 
 function AttachmentPicker({ files = [], authToken = '', mediaAssets = [], onUploadMedia, onLoadMediaContent, onChange }) {
