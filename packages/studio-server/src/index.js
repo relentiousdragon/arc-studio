@@ -392,7 +392,12 @@ userStore.on('sessionRevoked', ({ userId }) => {
 });
 
 logger.onLog((entry) => {
-  broadcast({ type: 'LOG_ENTRY', payload: entry });
+  const message = { type: 'LOG_ENTRY', payload: entry };
+  if (entry.level === 'TRACE') {
+    if (entry.meta?.projectId) broadcastProject(entry.meta.projectId, message);
+    return;
+  }
+  broadcast(message);
 });
 
 const botManager = new BotManager({ broadcastWS: broadcast, logger });
