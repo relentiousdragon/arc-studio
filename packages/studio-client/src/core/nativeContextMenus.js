@@ -123,6 +123,8 @@ async function createNativeIcon(svg, Image, imageCache, imageResources) {
 }
 
 function getMenuLabel(element) {
+  const explicitLabel = String(element.getAttribute('data-native-label') || '').trim();
+  if (explicitLabel) return explicitLabel;
   const copy = element.cloneNode(true);
   copy.querySelectorAll('svg, img, kbd, [aria-hidden="true"], .context-shortcut').forEach((item) => item.remove());
   const label = String(copy.innerText || copy.textContent || '').replace(/\s+/g, ' ').trim();
@@ -130,8 +132,12 @@ function getMenuLabel(element) {
 }
 
 function getMenuActions(element, root) {
-  if (element.matches(MENU_ITEMS_SELECTOR)) return [element];
-  return [...element.querySelectorAll(MENU_ITEMS_SELECTOR)].filter((item) => item.closest(MENU_SELECTOR) === root);
+  if (element.matches(MENU_ITEMS_SELECTOR)) {
+    return element.closest('[data-native-menu-ignore]') ? [] : [element];
+  }
+  return [...element.querySelectorAll(MENU_ITEMS_SELECTOR)].filter((item) => (
+    item.closest(MENU_SELECTOR) === root && !item.closest('[data-native-menu-ignore]')
+  ));
 }
 
 async function makeActionItem(element, options) {
@@ -167,6 +173,12 @@ async function makeItemsFromContainer(container, root, options) {
     if (child.matches('[data-native-submenu]')) {
       const label = getMenuLabel(child);
       const submenuItems = [];
+      const explicitItems = child.querySelector('[data-native-submenu-items]');
+      if (explicitItems) {
+        submenuItems.push(...getMenuActions(explicitItems, root));
+        if (label && submenuItems.length) specifications.push({ type: 'submenu', label, actions: submenuItems });
+        continue;
+      }
       let cursor = index + 1;
       for (; cursor < children.length; cursor += 1) {
         const sibling = children[cursor];
