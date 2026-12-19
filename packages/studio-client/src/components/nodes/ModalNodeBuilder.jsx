@@ -2,12 +2,13 @@ import React from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { AnimatedCheckbox, AnimatedDropdown } from '../ui/CustomControls.jsx';
 import { DiscordTextField } from '../ui/DiscordTextField.jsx';
+import { ColorSwatchPicker } from '../ui/ColorSwatchPicker.jsx';
 
 const FIELD_TYPES = [
   { value: 'text', label: 'Text field' }, { value: 'string_select', label: 'String select' },
   { value: 'user_select', label: 'User select' }, { value: 'role_select', label: 'Role select' },
   { value: 'mentionable_select', label: 'User or role select' }, { value: 'channel_select', label: 'Channel select' },
-  { value: 'file_upload', label: 'File upload' }, { value: 'checkbox', label: 'Checkbox' },
+  { value: 'file_upload', label: 'File upload' }, { value: 'color_picker', label: 'Color Picker' }, { value: 'checkbox', label: 'Checkbox' },
   { value: 'checkbox_group', label: 'Checkbox group' }, { value: 'radio_group', label: 'Radio group' }
 ];
 
@@ -16,8 +17,18 @@ export const createDefaultModal = () => ({
   components: [{ type: 'text', customId: 'field_1', label: 'Question 1', style: 1, required: true, minLength: 0, maxLength: 4000, options: [] }]
 });
 
-function createDefaultField(index) {
-  return { type: 'text', customId: `field_${index + 1}`, label: `Question ${index + 1}`, style: 1, required: true, minLength: 0, maxLength: 4000, options: [] };
+function createDefaultField(index, type = 'text') {
+  return {
+    type,
+    customId: `field_${index + 1}`,
+    label: `Question ${index + 1}`,
+    style: 1,
+    required: true,
+    minLength: 0,
+    maxLength: 4000,
+    options: [],
+    ...(type === 'color_picker' ? { defaultColor: '#5865F2' } : {})
+  };
 }
 
 function TextInput({ label, value = '', maxLength, onChange, ...props }) {
@@ -27,7 +38,7 @@ function TextInput({ label, value = '', maxLength, onChange, ...props }) {
 function TemplateTitleInput({ value = '', maxLength = 45, onChange, graphVariables = [], templateValuePaths = [] }) {
   return <label>
     <span className="modal-builder-label-row"><span>Modal title</span><small>{String(value).length}/{maxLength}</small></span>
-    <DiscordTextField value={value} maxLength={maxLength} graphVariables={graphVariables} templateValuePaths={templateValuePaths} templateAutocomplete onChange={onChange} placeholder="Tell us more" aria-label="Modal title" />
+    <DiscordTextField value={value} maxLength={maxLength} graphVariables={graphVariables} templateValuePaths={templateValuePaths} discordAutocomplete templateAutocomplete onChange={onChange} placeholder="Tell us more" aria-label="Modal title" />
   </label>;
 }
 
@@ -73,7 +84,7 @@ export function ModalNodeBuilder({ value, onChange, graphVariables = [], templat
     <div className="modal-builder-fields-heading"><strong>Fields</strong><span>{fields.length}/5</span></div>
     {fields.map((field, index) => <section className="modal-builder-field" key={`${field.customId}-${index}`}>
       <header><strong>Field {index + 1}</strong><button type="button" className="icon-button compact is-danger" disabled={fields.length <= 1} onClick={() => commit({ ...draft, components: fields.filter((_item, i) => i !== index) })} aria-label={`Remove field ${index + 1}`}><Trash2 size={13} /></button></header>
-      <label>Input type<AnimatedDropdown value={field.type || 'text'} options={FIELD_TYPES} onChange={(type) => patchField(index, { ...createDefaultField(index), ...field, type })} ariaLabel={`Field ${index + 1} input type`} className="modal-builder-type" /></label>
+      <label>Input type<AnimatedDropdown value={field.type || 'text'} options={FIELD_TYPES} onChange={(type) => patchField(index, { ...createDefaultField(index, type), ...field, type, ...(type === 'color_picker' && !field.defaultColor ? { defaultColor: '#5865F2' } : {}) })} ariaLabel={`Field ${index + 1} input type`} className="modal-builder-type" /></label>
       <div className="modal-builder-heading">
         <TextInput label="Label" value={field.label || ''} maxLength={45} onChange={(event) => patchField(index, { label: event.target.value })} placeholder="Question" />
         <TextInput label="Field custom ID" value={field.customId || ''} maxLength={100} onChange={(event) => patchField(index, { customId: event.target.value })} placeholder={`field_${index + 1}`} />
@@ -84,6 +95,18 @@ export function ModalNodeBuilder({ value, onChange, graphVariables = [], templat
         <TextInput label="Placeholder" value={field.placeholder || ''} maxLength={100} onChange={(event) => patchField(index, { placeholder: event.target.value })} />
         <div className="modal-builder-heading"><label>Text style<AnimatedDropdown value={Number(field.style) || 1} options={[{ value: 1, label: 'Short answer' }, { value: 2, label: 'Paragraph' }]} onChange={(style) => patchField(index, { style: Number(style) })} ariaLabel="Text input style" /></label><label>Maximum characters<input type="number" min="1" max="4000" value={field.maxLength ?? 4000} onChange={(event) => patchField(index, { maxLength: Number(event.target.value) })} /></label></div>
       </>}
+      {field.type === 'color_picker' && <div className="modal-builder-color-picker">
+        <span>Default color (optional)</span>
+        <ColorSwatchPicker
+          className="theme-editor-color-picker"
+          color={field.defaultColor || 'transparent'}
+          value={field.defaultColor || '#5865F2'}
+          showValue={Boolean(field.defaultColor)}
+          onChange={(defaultColor) => patchField(index, { defaultColor: defaultColor.toUpperCase() })}
+          ariaLabel={`Default color for field ${index + 1}`}
+        />
+        {field.defaultColor && <button type="button" className="v2-color-clear" onClick={() => patchField(index, { defaultColor: '' })}>Remove default</button>}
+      </div>}
       {field.type === 'string_select' && <>
         <div><span className="modal-builder-options-label">Options</span>{renderOptions(index, 25)}</div>
         <div className="modal-builder-heading"><label>Minimum selections<input type="number" min="0" max="25" value={field.minValues ?? (field.required === false ? 0 : 1)} onChange={(event) => patchField(index, { minValues: Number(event.target.value) })} /></label><label>Maximum selections<input type="number" min="1" max="25" value={field.maxValues ?? 1} onChange={(event) => patchField(index, { maxValues: Number(event.target.value) })} /></label></div>
