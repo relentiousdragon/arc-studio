@@ -10,6 +10,7 @@ export const DEFAULT_SHORTCUTS = {
   renameNode: 'mod+r',
   reloadStudio: 'mod+shift+r',
   toggleConsole: 'mod+shift+j',
+  togglePreviewMode: 'l',
   addNode: 'shift+a',
   arrangeNodes: 'shift+r',
   toggleLibrary: 'shift+l',
