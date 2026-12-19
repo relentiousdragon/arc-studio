@@ -397,6 +397,7 @@ function getShortcutHelpRows({ settings, desktopMode, localDesktopWorkspace, sho
     ['Move nodes between colored sections', `${platform === 'macos' ? '⌥ Option' : 'Alt'} + drag`],
     ['Toggle Library', binding('toggleLibrary')],
     ['Open node search', binding('openSearch')],
+    ['Toggle interactive preview', binding('togglePreviewMode')],
     ['Open emoji picker in a text field', binding('emojiPicker')],
     ['Export bot', binding('exportBot')],
     ['Toggle server console', binding('toggleConsole')],
@@ -9854,6 +9855,12 @@ export function App() {
       }
       if (target instanceof HTMLElement && target.closest('[role="dialog"]')) return;
       const isShortcutInput = target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+      if (!isShortcutInput && !(target instanceof HTMLElement && target.closest('.arc-dropdown')) && embedStudioOpenForActiveGraph && shortcutMatches(event, shortcuts.togglePreviewMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        window.dispatchEvent(new Event('arc:toggle-message-preview-mode'));
+        return;
+      }
       const isBlockedSplashThemeShortcut = intelMacDevDesktop
         && (desktopPasskeyBridgeState || !isReady || workspaceSwitchOpen || needsSetup || needsProjectOnboarding || !authToken || !currentUser);
       if (!isShortcutInput && shortcutMatches(event, shortcuts.cycleTheme)) {
