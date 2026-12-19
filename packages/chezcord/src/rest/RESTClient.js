@@ -666,6 +666,14 @@ export class RESTClient {
     return this.request('PATCH', `/guilds/${guildId}/members/${userId}`, { body: changes, headers });
   }
 
+  modifyGuild(guildId, changes, reason) {
+    const id = String(guildId || '').trim();
+    if (!id) throw new TypeError('A server ID is required.');
+    if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw new TypeError('Server changes must be an object.');
+    const headers = reason ? { 'X-Audit-Log-Reason': encodeURIComponent(String(reason).slice(0, 512)) } : {};
+    return this.request('PATCH', `/guilds/${encodeURIComponent(id)}`, { body: changes, headers });
+  }
+
   modifyCurrentMember(guildId, changes, reason) {
     if (!guildId) throw new TypeError('Guild ID is required.');
     if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw new TypeError('Server profile changes must be an object.');
