@@ -1,3 +1,4 @@
+import { MessageFlags } from 'chezcord';
 import { validateDiscordModalPayload } from './builders.js';
 import { validateDiscordSemanticValue } from '../../DiscordValueValidation.js';
 import { findFocusedSlashOption, findSlashParameter, getFocusedSlashOptionPath } from '../../SlashCommandOptions.js';
@@ -144,13 +145,13 @@ export async function executeDiscordInteractionNode(node, {
       if (applicationId) state.applicationId = applicationId;
       log(`[Action Reply] Sending interaction response (ephemeral: ${ephemeral}).`);
       const responseData = componentsV2
-        ? { flags: 32768 | (ephemeral ? 64 : 0), components: components.components, ...(files?.length ? { files } : {}) }
+        ? { flags: MessageFlags.IS_COMPONENTS_V2 | (ephemeral ? 64 : 0), components: components.components, ...(files?.length ? { files } : {}) }
         : { ...buildMessagePayload(content, embed, components, files, isInputConnected('components')), flags: ephemeral ? 64 : 0 };
       if (state.deferred) {
         if (!applicationId) throw new Error('Replying after a defer needs the Application ID output from the event node.');
         if (typeof rest.editOriginalInteractionResponse !== 'function') throw new Error('This REST connection cannot edit a deferred interaction response.');
         const deferredPayload = componentsV2
-          ? { ...responseData, flags: 32768, content: null, embeds: [] }
+          ? { ...responseData, flags: MessageFlags.IS_COMPONENTS_V2, content: null, embeds: [] }
           : responseData;
         const message = await rest.editOriginalInteractionResponse(applicationId, interactionToken, deferredPayload);
         if (message && typeof message === 'object') setOutput('message', message);
@@ -223,7 +224,7 @@ export async function executeDiscordInteractionNode(node, {
   } else {
     log('[Edit Interaction Reply] Editing original interaction response.');
     const payload = componentsV2
-      ? { flags: 32768, content: null, embeds: [], components: components.components, ...(files?.length ? { files } : isInputConnected('files') ? { attachments: [] } : {}) }
+      ? { flags: MessageFlags.IS_COMPONENTS_V2, content: null, embeds: [], components: components.components, ...(files?.length ? { files } : isInputConnected('files') ? { attachments: [] } : {}) }
       : {
           ...buildMessagePayload(content, embed, components, files, isInputConnected('components')),
           ...(isInputConnected('files') && !files?.length ? { attachments: [] } : {})
