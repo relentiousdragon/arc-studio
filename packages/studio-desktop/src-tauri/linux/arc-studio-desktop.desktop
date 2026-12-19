@@ -7,7 +7,7 @@ Icon=arc-studio-desktop
 Name=ARC Studio
 Terminal=false
 Type=Application
-MimeType=application/vnd.arc-studio.project+zip;application/vnd.arc-studio.graph+zip;x-scheme-handler/arcstudio;
+MimeType=application/vnd.arc-studio.project+zip;application/vnd.arc-studio.graph+zip;application/vnd.arc-studio.theme+json;application/vnd.arc-studio.asset+json;x-scheme-handler/arcstudio;
 Actions=NewGraph;ImportProject;EditorSettings;
 
 [Desktop Action NewGraph]
