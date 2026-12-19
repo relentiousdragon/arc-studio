@@ -1515,6 +1515,7 @@ export function App() {
   const desktopAssetImportHandlersRef = useRef({});
   const droppedAssetQueueRef = useRef([]);
   const openNextDroppedAssetRef = useRef(null);
+  const activeAssetStudioContextRef = useRef(null);
   const [projectImportTrusted, setProjectImportTrusted] = useState(false);
   const [projectImportEncrypted, setProjectImportEncrypted] = useState(false);
   const [projectImportHasText, setProjectImportHasText] = useState(false);
@@ -2075,9 +2076,9 @@ export function App() {
               throw new Error(`${file.name || 'This asset'} has an invalid attachment list.`);
             }
             if (payload.format === 'arc-popup-modal' && payload.version === 1 && payload.modal && typeof payload.modal === 'object' && !Array.isArray(payload.modal)) {
-              imports.push({ file, kind: 'popup-modal' });
+              imports.push({ file, kind: 'popup-modal', reuseEmptyStudio: imports.length === 0 });
             } else if (payload.format === 'arc-message-asset' && payload.version === 1) {
-              imports.push({ file, kind: payload.componentsV2Enabled === true ? 'components-v2' : 'embed' });
+              imports.push({ file, kind: payload.componentsV2Enabled === true ? 'components-v2' : 'embed', reuseEmptyStudio: imports.length === 0 });
             } else {
               throw new Error(`${file.name || 'This file'} is not a supported ARC asset.`);
             }
@@ -3155,6 +3156,14 @@ export function App() {
   const permissionStudioOpenForActiveGraph = Boolean(permissionStudio && permissionStudio.graphId === activeTabId && permissionStudio.projectId === activeProjectId);
   const slashCommandStudioOpenForActiveGraph = Boolean(slashCommandStudio && slashCommandStudio.graphId === activeTabId && slashCommandStudio.projectId === activeProjectId);
   const modalStudioOpenForActiveGraph = Boolean(modalStudio && modalStudio.projectId === activeProjectId && (modalStudio.standaloneTab ? isStandaloneStudioTabActive : modalStudio.graphId === activeTabId));
+  activeAssetStudioContextRef.current = {
+    activeStudioTabId,
+    studioWorkspaceTab,
+    embedStudio,
+    modalStudio,
+    setEmbedStudio,
+    setModalStudio
+  };
   const embedTemplateSuggestions = useMemo(() => {
     if (!embedStudio?.nodeId) return [];
     const argumentNumbers = new Set(activeConnections
@@ -7921,14 +7930,53 @@ export function App() {
     openStudioInWorkspaceTab('popup-modal', { id: studio.collabId, kind: 'popup-modal', label: studio.name, route: studio.route }, () => setModalStudio(studio));
   }, [activeProjectId, activeTabId, openStudioInWorkspaceTab]);
   desktopAssetImportHandlersRef.current = { createEmbedAsset, createComponentsV2Asset, createModalAsset };
+  const canReuseActiveEmptyStudioForAsset = useCallback((kind) => {
+    const context = activeAssetStudioContextRef.current;
+    const tab = context?.studioWorkspaceTab;
+    if (!tab || context.activeStudioTabId !== tab.id) return false;
+    if (kind === 'popup-modal') {
+      const studio = context.modalStudio;
+      return tab.kind === 'popup-modal' && studio?.standaloneTab && studio.mode === 'new'
+        && studio.collabId === tab.id && studio.isDirty !== true && !studio.pendingImportFile
+        && JSON.stringify(studio.modal) === JSON.stringify(createDefaultModal());
+    }
+    const studio = context.embedStudio;
+    const componentStudio = studio?.kind === 'components-v2' || tab.route?.kind === 'components';
+    const kindMatches = kind === 'components-v2' ? componentStudio : !componentStudio;
+    return tab.kind === 'embed' && kindMatches && studio?.standaloneTab && studio.mode === 'new'
+      && studio.collabId === tab.id && studio.isDirty !== true && !studio.pendingImportFile
+      && !String(studio.content || '').trim()
+      && !studio.blocks?.length && !studio.components?.length
+      && !studio.componentsV2Layout?.length && !studio.attachments?.length;
+  }, []);
+  const reuseActiveEmptyStudioForAsset = useCallback((kind, file) => {
+    if (!canReuseActiveEmptyStudioForAsset(kind)) return false;
+    const context = activeAssetStudioContextRef.current;
+    const tabId = context.studioWorkspaceTab.id;
+    if (kind === 'popup-modal') {
+      context.setModalStudio((studio) => studio?.collabId === tabId ? { ...studio, pendingImportFile: file } : studio);
+    } else {
+      context.setEmbedStudio((studio) => studio?.collabId === tabId ? { ...studio, pendingImportFile: file } : studio);
+    }
+    return true;
+  }, [canReuseActiveEmptyStudioForAsset]);
+  const openDroppedAssetInNewStudio = useCallback(({ file, kind }) => {
+    const handlers = desktopAssetImportHandlersRef.current;
+    if (kind === 'popup-modal') handlers.createModalAsset?.({ kind: 'popup-modal', mode: 'new' }, file);
+    else if (kind === 'components-v2') handlers.createComponentsV2Asset?.({ kind: 'components', mode: 'new', tab: 'components' }, file);
+    else handlers.createEmbedAsset?.({ kind: 'embed', mode: 'new', tab: 'embed' }, file);
+  }, []);
+  const routeStudioImportToNewTab = useCallback((file, kind) => {
+    if (canReuseActiveEmptyStudioForAsset(kind)) return false;
+    openDroppedAssetInNewStudio({ file, kind });
+    return true;
+  }, [canReuseActiveEmptyStudioForAsset, openDroppedAssetInNewStudio]);
   const openNextDroppedAsset = useCallback(() => {
     const next = droppedAssetQueueRef.current.shift();
     if (!next) return;
-    const handlers = desktopAssetImportHandlersRef.current;
-    if (next.kind === 'popup-modal') handlers.createModalAsset?.({ kind: 'popup-modal', mode: 'new' }, next.file);
-    else if (next.kind === 'components-v2') handlers.createComponentsV2Asset?.({ kind: 'components', mode: 'new', tab: 'components' }, next.file);
-    else handlers.createEmbedAsset?.({ kind: 'embed', mode: 'new', tab: 'embed' }, next.file);
-  }, []);
+    if (next.reuseEmptyStudio && reuseActiveEmptyStudioForAsset(next.kind, next.file)) return;
+    openDroppedAssetInNewStudio(next);
+  }, [openDroppedAssetInNewStudio, reuseActiveEmptyStudioForAsset]);
   openNextDroppedAssetRef.current = openNextDroppedAsset;
   const handleDroppedAssetResolved = useCallback(() => {
     window.requestAnimationFrame(openNextDroppedAsset);
@@ -10590,6 +10638,7 @@ export function App() {
             pendingImportFile={embedStudio.pendingImportFile}
             onPendingImportFileHandled={() => setEmbedStudio((current) => current?.pendingImportFile ? { ...current, pendingImportFile: null } : current)}
             onImportResolved={handleDroppedAssetResolved}
+            onOpenImportedAsset={routeStudioImportToNewTab}
             onViewStateChange={(viewState) => studioViewStatesRef.current.set(embedStudio.collabId, viewState)}
             isEmbedWired={Boolean(embedStudio.isEmbedWired)}
             isComponentsWired={Boolean(embedStudio.isComponentsWired)}
@@ -10717,6 +10766,7 @@ export function App() {
             pendingImportFile={modalStudio.pendingImportFile}
             onPendingImportFileHandled={() => setModalStudio((current) => current?.pendingImportFile ? { ...current, pendingImportFile: null } : current)}
             onImportResolved={handleDroppedAssetResolved}
+            onOpenImportedAsset={routeStudioImportToNewTab}
             onViewStateChange={(viewState) => studioViewStatesRef.current.set(modalStudio.collabId, viewState)}
             assetName={modalStudio.name || ''}
             onNameChange={(name) => { setModalStudio((current) => { if (!current) return current; const next = { ...current, name, isDirty: true }; const draft = { name, modal: next.modal || {} }; if (current.collabId) sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft }); return next; }); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
