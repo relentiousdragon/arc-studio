@@ -8,11 +8,22 @@ export {
   RoleSelectMenuBuilder,
   MentionableSelectMenuBuilder,
   ChannelSelectMenuBuilder,
+  MenuActionItemBuilder,
+  OverflowMenuBuilder,
+  CollapsibleItemBuilder,
+  CollapsibleBuilder,
   parseEmoji,
   type EmbedData,
   type ComponentData,
   type EmojiInput,
   type ButtonData,
   type SelectOptionData,
-  type SelectMenuData
+  type SelectMenuData,
+  type MenuActionItemData,
+  type OverflowMenuData,
+  type OverflowMenuGroupData,
+  type CollapsibleData,
+  type CollapsibleItemData,
+  type ThumbnailData,
+  type ColorPickerData
 } from './index.js';
