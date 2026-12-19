@@ -87,6 +87,7 @@ export function PopupModalStudioView({
   initialViewState = null,
   pendingImportFile = null,
   onPendingImportFileHandled,
+  onImportResolved,
   onViewStateChange,
   assetName = '',
   onNameChange,
@@ -186,6 +187,7 @@ export function PopupModalStudioView({
       setPendingAssetImport({ payload, summary: getAssetImportSummary(file, payload, 'modal') });
     } catch (error) {
       window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not read this modal asset.', type: 'error' });
+      onImportResolved?.();
     }
   };
   useEffect(() => {
@@ -206,7 +208,7 @@ export function PopupModalStudioView({
       if (restored.mediaUploadFailed) window.__arc?.events?.emit?.('toast:notify', { title: 'Modal imported', message: 'Modal loaded. Some files remain embedded in this draft because they could not be added to project media.', type: 'warning' });
     } catch (error) {
       window.__arc?.events?.emit?.('toast:notify', { title: 'Import failed', message: error.message || 'Could not import this modal asset.', type: 'error' });
-    }
+    } finally { onImportResolved?.(); }
   };
   const handleAssetDragOver = (event) => {
     if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
@@ -367,7 +369,7 @@ export function PopupModalStudioView({
     </Modal>
     <AssetImportConfirmation
       summary={pendingAssetImport?.summary}
-      onCancel={() => setPendingAssetImport(null)}
+      onCancel={() => { setPendingAssetImport(null); onImportResolved?.(); }}
       onConfirm={confirmModalImport}
     />
   </section>;
