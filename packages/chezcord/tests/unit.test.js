@@ -26,6 +26,7 @@ import {
   GatewayShard,
   CDN
 } from '../src/index.js';
+import packageJson from '../package.json' with { type: 'json' };
 import crypto from 'node:crypto';
 
 function stubGatewayBotFetch() {
@@ -74,6 +75,8 @@ describe('Constants & Bitfields', () => {
       defaultShard.ws = new MockWebSocket();
       defaultShard.sendIdentify();
       assert.equal(Object.hasOwn(sent[0].d, 'capabilities'), false);
+      assert.equal(sent[0].d.properties.browser, `chezcord@${packageJson.version}`);
+      assert.equal(sent[0].d.properties.device, `chezcord@${packageJson.version}`);
       defaultShard.destroy();
 
       const optedInShard = new GatewayShard({ token: 'obfuscation-capability', capabilities: GatewayCapabilities.CHANNEL_OBFUSCATION });
