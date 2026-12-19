@@ -6,6 +6,7 @@ export const DEFAULT_SHORTCUTS = {
   closeTab: 'mod+w',
   connectGateway: 'f5',
   cycleTheme: 'f7',
+  cycleThemePrevious: 'shift+f7',
   renameNode: 'mod+r',
   reloadStudio: 'mod+shift+r',
   toggleConsole: 'mod+shift+j',
@@ -111,6 +112,23 @@ export function getShortcutReservation(binding, platform = '') {
   ];
   const appReservation = appReservations.find(([reserved]) => normalizeShortcutBinding(reserved, platform) === normalized);
   if (appReservation) return appReservation[1];
+  if (['windows', 'linux'].includes(platform)) {
+    const systemReservations = [
+      ['alt+f4', 'Close window is reserved by the operating system.'],
+      ['ctrl+alt+delete', 'System security options are reserved by the operating system.']
+    ];
+    const systemReservation = systemReservations.find(([reserved]) => normalizeShortcutBinding(reserved, platform) === normalized);
+    if (systemReservation) return systemReservation[1];
+  }
+  if (platform === 'linux') {
+    const desktopReservations = [
+      ['ctrl+alt+arrowleft', 'Switch workspace is reserved by the desktop environment.'],
+      ['ctrl+alt+arrowright', 'Switch workspace is reserved by the desktop environment.'],
+      ['ctrl+alt+l', 'Lock screen is reserved by the desktop environment.']
+    ];
+    const desktopReservation = desktopReservations.find(([reserved]) => normalizeShortcutBinding(reserved, platform) === normalized);
+    if (desktopReservation) return desktopReservation[1];
+  }
   if (platform !== 'macos') return '';
   const parts = normalized.split('+');
   const key = parts.at(-1);
@@ -125,4 +143,38 @@ export function getShortcutReservation(binding, platform = '') {
   if (command && shift && ['3', '4', '5', '6'].includes(key) && !alt) return 'That screenshot shortcut is reserved by macOS.';
   if (control && ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'f2', 'f3', 'f4'].includes(key) && !shift && !alt) return 'That Control shortcut is reserved by macOS.';
   return '';
+}
+
+export function getBrowserShortcutReservation(binding, platform = '') {
+  if (!binding) return '';
+  const normalized = normalizeShortcutBinding(binding, platform);
+  const browserReservations = [
+    ['mod+t', 'New browser tab is reserved by the browser.'],
+    ['mod+w', 'Close browser tab is reserved by the browser.'],
+    ['mod+shift+t', 'Reopen closed browser tab is reserved by the browser.'],
+    ['mod+shift+w', 'Close browser window is reserved by the browser.'],
+    ['mod+n', 'New browser window is reserved by the browser.'],
+    ['mod+shift+n', 'New private browser window is reserved by the browser.'],
+    ['mod+q', 'Quit browser is reserved by the browser.'],
+    ['mod+l', 'Focus address bar is reserved by the browser.'],
+    ['mod+o', 'Open file is reserved by the browser.'],
+    ['mod+p', 'Print is reserved by the browser.'],
+    ['mod+s', 'Save page is reserved by the browser.'],
+    ['mod+k', 'Browser search is reserved by the browser.'],
+    ['mod+shift+j', 'Browser developer tools are reserved by the browser.'],
+    ['mod+r', 'Reload page is reserved by the browser.'],
+    ['mod+shift+r', 'Reload page is reserved by the browser.'],
+    ['mod+tab', 'Switch browser tab is reserved by the browser.'],
+    ['mod+shift+tab', 'Switch browser tab is reserved by the browser.'],
+    ['mod+pageup', 'Switch browser tab is reserved by the browser.'],
+    ['mod+pagedown', 'Switch browser tab is reserved by the browser.'],
+    ['mod+shift+delete', 'Clear browsing data is reserved by the browser.'],
+    ['alt+f4', 'Close window is reserved by the operating system.'],
+    ['alt+arrowleft', 'Browser back is reserved by the browser.'],
+    ['alt+arrowright', 'Browser forward is reserved by the browser.'],
+    ['f5', 'Reload page is reserved by the browser.'],
+    ['shift+f5', 'Hard reload is reserved by the browser.'],
+    ['mod+f5', 'Hard reload is reserved by the browser.']
+  ];
+  return browserReservations.find(([reserved]) => normalizeShortcutBinding(reserved, platform) === normalized)?.[1] || '';
 }
