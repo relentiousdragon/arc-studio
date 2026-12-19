@@ -84,7 +84,7 @@ export function createEmbedBlock(type) {
   if (type === 'footer') return { ...block, text: '', icon: '' };
   if (type === 'timestamp') return { ...block, value: '', now: true };
   if (type === 'image' || type === 'thumbnail' || type === 'url') return { ...block, url: '' };
-  if (type === 'color') return { ...block, value: '#5865F2' };
+  if (type === 'color') return { ...block, value: null };
   return { ...block, value: '' };
 }
 
@@ -287,12 +287,11 @@ export function EmbedNodeBuilder({
   };
 
   const colorBlock = blocks.find((b) => b.type === 'color');
-  const activeColor = colorBlock ? (colorBlock.value || '') : '#5865F2';
+  const activeColor = colorBlock ? (colorBlock.value || '') : '';
 
   const setColor = (val, recordRecent = false) => {
     if (val === null) {
       if (colorBlock) patchBlock(colorBlock.id, { value: null });
-      else onChange?.([...blocks, { id: makeId(), type: 'color', value: null }]);
       return;
     }
     if (!/^#[\da-f]{6}$/i.test(val)) return;
@@ -504,23 +503,16 @@ export function EmbedNodeBuilder({
           <div className="embed-color-custom-row">
             <label className="embed-color-picker-label">
               <span>Custom Color (Hex)</span>
-              <div className="embed-color-inputs">
-                <ColorSwatchPicker
-                  className="embed-native-color-picker"
-                  value={/^#[0-9a-f]{6}$/i.test(block.value || '') ? block.value : '#5865F2'}
-                  onChange={(event) => patchBlock(block.id, { value: event.target.value })}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  title="Pick color"
-                />
-                <input
-                  type="text"
-                  value={block.value || '#5865F2'}
-                  maxLength={7}
-                  onChange={(event) => patchBlock(block.id, { value: event.target.value })}
-                  placeholder="#5865F2"
-                  className="embed-hex-input"
-                />
-              </div>
+              <ColorSwatchPicker
+                className="theme-editor-color-picker"
+                color={block.value || 'transparent'}
+                value={/^#[0-9a-f]{6}$/i.test(block.value || '') ? block.value : '#5865F2'}
+                showValue
+                onChange={(value) => patchBlock(block.id, { value })}
+                onPointerDown={(event) => event.stopPropagation()}
+                title="Pick color"
+                ariaLabel="Custom embed color"
+              />
             </label>
           </div>
         </div>
@@ -655,7 +647,7 @@ export function EmbedNodeBuilder({
             <span>Accent Color</span>
           </span>
           <div className="embed-color-bar-swatches">
-            <button type="button" className={`embed-color-none ${activeColor ? '' : 'is-active'}`} onClick={() => setColor(null)} title="Default Discord color" aria-label="Default Discord color"><CircleOff size={15} /></button>
+            <button type="button" className={`embed-color-none ${activeColor ? '' : 'is-active'}`} onClick={() => setColor(null)} title="Remove color" aria-label="Remove color"><CircleOff size={15} /></button>
             {(recentColors.length ? recentColors.map((value, index) => ({ value, label: index === 0 ? 'Most recent color' : 'Palette color' })) : DISCORD_COLOR_PRESETS).map((preset) => (
               <button
                 key={preset.value}
@@ -667,33 +659,17 @@ export function EmbedNodeBuilder({
               />
             ))}
             <ColorSwatchPicker
-              className="embed-color-picker-input"
+              className={focusOnly ? 'theme-editor-color-picker' : 'embed-color-picker-input'}
+              color={activeColor || 'transparent'}
               value={/^#[0-9a-f]{6}$/i.test(activeColor) ? activeColor : '#5865F2'}
-              onChange={(e) => setColor(e.target.value, false)}
-              onBlur={(e) => setColor(e.target.value, true)}
+              showValue={focusOnly}
+              onChange={(value) => setColor(value, false)}
+              onBlur={(value) => {
+                if (activeColor) setColor(value, true);
+              }}
               title="Custom color picker"
             />
           </div>
-          {focusOnly && (
-            <div className="embed-color-hex-row" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
-              <input
-                type="text"
-                className="studio-field"
-                style={{ width: '100px', fontFamily: 'monospace', fontSize: '12px' }}
-                value={activeColor || ''}
-                placeholder="#5865F2"
-                maxLength={7}
-                onChange={(e) => {
-                  const val = e.target.value.trim();
-                  if (/^#?[0-9a-fA-F]{0,6}$/.test(val)) {
-                    const formatted = val.startsWith('#') ? val : val ? `#${val}` : '';
-                    if (/^#[0-9a-fA-F]{6}$/.test(formatted)) setColor(formatted, true);
-                    else if (!formatted) setColor(null);
-                  }
-                }}
-              />
-            </div>
-          )}
         </div>}
       </div>
 
