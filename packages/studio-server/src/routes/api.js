@@ -160,8 +160,13 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
     res.locals.arcRequestId = requestId;
     res.set('X-Request-Id', requestId);
     res.once('finish', () => {
+      const traceLogsEnabled = process.env.TRACE_LOGS === 'true'
+        || process.env.ARC_TRACE_LOGS === 'true'
+        || process.env.ARC_DESKTOP_DEV_MODE === '1';
+      if (!traceLogsEnabled) return;
       const elapsedMs = Math.round((performance.now() - startedAt) * 100) / 100;
-      logger.trace(`[API] ${req.method} ${req.path} ${res.statusCode} ${elapsedMs}ms requestId=${requestId}`);
+      const projectId = req.params?.projectId || req.user?.activeProjectId || req.headers['x-arc-project-id'] || null;
+      logger.trace(`[API] ${req.method} ${req.path} ${res.statusCode} ${elapsedMs}ms requestId=${requestId}`, { projectId });
     });
     const json = res.json.bind(res);
     res.json = (body) => {
@@ -1988,8 +1993,14 @@ export function createApiRouter(botManager, userStore, logger, managerForUser = 
       recordTeamActivity(req, 'plugin.installed', `Installed plugin pack “${plugin.name || plugin.id}”`, { pluginId: plugin.id, pluginName: plugin.name || '' });
       res.json({ success: true, plugin: { ...plugin, grantedPermissions: PluginStore.projectPermissions(manager.projectDir, plugin.id), installedBy: installerForResponse(plugin) }, installed: installedPluginsForResponse(manager) });
     } catch (error) {
-      const status = /used by/.test(error.message) ? 409 : /not listed/.test(error.message) ? 404 : /already installed/.test(error.message) ? 200 : 400;
-      res.status(status).json({ error: error.message || 'Could not install this plugin.' });
+      const message = String(error?.message || 'Could not install this plugin.');
+      const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timed out|timeout|aborted due to timeout/i.test(message);
+      const status = timedOut ? 504 : /used by/.test(message) ? 409 : /not listed/.test(message) ? 404 : /already installed/.test(message) ? 200 : 400;
+      logger.warn('Plugin installation failed.', { pluginId: req.params.pluginId, status, reason: message });
+      const timeoutMessage = serverConfig.desktopMode
+        ? 'The plugin source took too long to respond. Check your connection and try again.'
+        : 'The workspace could not complete the plugin installation. Try again later or contact your workspace administrator.';
+      res.status(status).json({ error: timedOut ? timeoutMessage : message });
     }
   });
 
