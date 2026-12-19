@@ -30,7 +30,9 @@ export function highlightMarkdownSourceLine(line) {
 export function MarkdownSourceView({ value = '', label = 'Markdown source' }) {
   const lines = String(value ?? '').split('\n');
   return <div className="settings-markdown-notice-viewer" role="region" aria-label={label} tabIndex={0}>
-    <div className="settings-markdown-notice-gutter" aria-hidden="true">{lines.map((_, index) => <span key={index}>{index + 1}</span>)}</div>
-    <pre className="settings-markdown-notice-source">{lines.map((line, index) => <span className="discord-text-studio-line" key={index}>{highlightMarkdownSourceLine(line)}</span>)}</pre>
+    {lines.map((line, index) => <div className="settings-markdown-notice-row" key={index}>
+      <span className="settings-markdown-notice-gutter" aria-hidden="true">{index + 1}</span>
+      <span className="settings-markdown-notice-source">{highlightMarkdownSourceLine(line)}</span>
+    </div>)}
   </div>;
 }
