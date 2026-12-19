@@ -161,6 +161,8 @@ import node_value_text from './values-data/value_text.js';
 import node_value_number from './values-data/value_number.js';
 import node_value_boolean from './values-data/value_boolean.js';
 import node_data_to_json from './values-data/data_to_json.js';
+import node_data_project_media from './values-data/data_project_media.js';
+import node_action_media_to_base64 from './values-data/action_media_to_base64.js';
 import node_data_parse_json from './values-data/data_parse_json.js';
 import node_data_to_number from './values-data/data_to_number.js';
 import node_data_check_value from './values-data/data_check_value.js';
@@ -377,6 +379,8 @@ export const nodeDefinitions = [
   node_value_text,
   node_value_number,
   node_value_boolean,
+  node_data_project_media,
+  node_action_media_to_base64,
   node_data_to_json,
   node_data_parse_json,
   node_data_to_number,
