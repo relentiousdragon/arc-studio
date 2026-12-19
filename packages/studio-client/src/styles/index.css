@@ -18654,6 +18654,7 @@ html[data-color-theme="kawaii"] .node-palette button,
 .context-menu-submenu-list {
   display: flex;
   min-height: 0;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 2px;
   overflow: auto;
