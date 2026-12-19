@@ -177,6 +177,10 @@ export const InteractionCallbackTypes = Object.freeze({
   MODAL: 9
 });
 
+export const MessageFlags = Object.freeze({
+  IS_COMPONENTS_V2: 1 << 15
+});
+
 export const ComponentTypes = Object.freeze({
   ACTION_ROW: 1,
   BUTTON: 2,
@@ -185,7 +189,18 @@ export const ComponentTypes = Object.freeze({
   USER_SELECT: 5,
   ROLE_SELECT: 6,
   MENTIONABLE_SELECT: 7,
-  CHANNEL_SELECT: 8
+  CHANNEL_SELECT: 8,
+  SECTION: 9,
+  TEXT_DISPLAY: 10,
+  THUMBNAIL: 11,
+  MEDIA_GALLERY: 12,
+  FILE: 13,
+  SEPARATOR: 14,
+  CONTAINER: 17,
+  COLLAPSIBLE: 24,
+  OVERFLOW_MENU: 25,
+  MENU_ACTION_ITEM: 26,
+  COLOR_PICKER: 28
 });
 
 export const ButtonStyles = Object.freeze({
@@ -194,6 +209,12 @@ export const ButtonStyles = Object.freeze({
   SUCCESS: 3,
   DANGER: 4,
   LINK: 5
+});
+
+export const MenuActionItemStyles = Object.freeze({
+  DEFAULT: 1,
+  DANGER: 2,
+  LINK: 3
 });
 
 export const CDN = Object.freeze({
