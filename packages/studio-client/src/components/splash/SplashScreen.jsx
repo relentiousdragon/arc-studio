@@ -51,7 +51,11 @@ export function SplashScreen({
   needsProjectOnboarding = false,
   theme = 'dark',
   colorTheme = 'default',
+  customShaderSource = '',
+  safeMode = false,
+  appIconPath = '/arc.png',
   onToggleTheme,
+  hideThemeToggle = false,
   onAuthComplete,
   workspaceMode = 'local',
   startOnRemoteWorkspace = false,
@@ -860,8 +864,8 @@ export function SplashScreen({
   const staticRetroLightGrid = theme === 'light' && colorTheme === 'retro';
 
   return (
-    <main className={`auth-screen ${desktopMode ? 'is-desktop' : ''}`} data-theme={theme} data-color-theme={colorTheme} data-release-channel={releaseChannel} data-initial-setup={needsSetup ? 'true' : undefined} data-low-power={lowPower ? 'true' : undefined} data-server-error={desktopServerError ? 'true' : undefined}>
-      <AuthGridCanvas reducedMotion={reducedMotion} ambientHotspots={!desktopServerError && !staticRetroLightGrid} staticGrid={staticRetroLightGrid} />
+    <main id="arc-screen-splash" data-theme-scope="screen.splash" className={`auth-screen ${desktopMode ? 'is-desktop' : ''}`} data-theme={theme} data-color-theme={colorTheme} data-release-channel={releaseChannel} data-initial-setup={needsSetup ? 'true' : undefined} data-low-power={lowPower ? 'true' : undefined} data-server-error={desktopServerError ? 'true' : undefined}>
+      <AuthGridCanvas reducedMotion={reducedMotion} ambientHotspots={!desktopServerError && !staticRetroLightGrid} staticGrid={staticRetroLightGrid} customShaderSource={customShaderSource} />
       {fall && seasonalEffectsEnabled && !reducedMotion && (
         <FallingLeaves
           fullScreen
@@ -880,7 +884,7 @@ export function SplashScreen({
       {needsSetup && !desktopServerError && <div className="setup-vignette" aria-hidden="true" />}
       <div className="auth-top-controls">
         {(halloween || !reducedMotion && (fall || xmas)) && <button className="auth-seasonal-toggle" type="button" onClick={toggleSeasonalEffects} aria-pressed={seasonalEffectsEnabled} title={`${seasonalEffectsEnabled ? 'Disable' : 'Enable'} seasonal splash effects`} aria-label={`${seasonalEffectsEnabled ? 'Disable' : 'Enable'} seasonal splash effects`}><Sparkles size={16} /></button>}
-        <button className="auth-theme-toggle" type="button" onClick={onToggleTheme} title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
+        {!hideThemeToggle && <button className="auth-theme-toggle" type="button" onClick={onToggleTheme} title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>}
       </div>
       {desktopServerError ? <section className="desktop-server-error" role="alert" aria-labelledby="desktop-server-error-title">
         <div className="desktop-server-error-icon" aria-hidden="true">💩</div>
@@ -891,7 +895,7 @@ export function SplashScreen({
         <button className="auth-submit" type="button" onClick={onRetryWorkspace}>Try again <ArrowRight size={16} /></button>
       </section> : <div className="auth-layout">
         <section className="auth-intro" aria-label="ARC Studio">
-          <div className="auth-intro-brand"><img src="/arc.png" alt="" /><span>ARC <b>STUDIO</b></span></div>
+          <div className="auth-intro-brand"><img src={appIconPath} alt="" /><span>ARC <b>STUDIO</b></span></div>
           <div className="auth-intro-copy"><h1 aria-label={SETUP_TAGLINE}><span className={`setup-typewriter ${needsSetup && !lowPower && !reducedMotion && typedIntro.length < SETUP_TAGLINE.length ? 'is-typing' : ''}`} aria-hidden="true">{typedIntro}</span></h1></div>
         </section>
         <section className="auth-card" aria-labelledby={remotePending ? undefined : 'auth-title'} aria-label={remotePending ? 'Connect to an external workspace' : undefined}>
@@ -1098,8 +1102,8 @@ export function SplashScreen({
       >
         <p>Ask the workspace owner or an administrator with account management access to reset your password.</p>
       </Modal>
-      <div className="splash-build-info" aria-label={`ARC Studio version ${studioVersion}, ${buildInfo}`}>
-        v{studioVersion} · {buildInfo}
+      <div className="splash-build-info" aria-label={`ARC Studio version ${studioVersion}, ${buildInfo}${safeMode ? ', safe mode' : ''}`}>
+        v{studioVersion} · {buildInfo}{safeMode ? ' · safe-mode' : ''}
       </div>
     </main>
   );
