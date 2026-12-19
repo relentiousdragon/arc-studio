@@ -11,6 +11,7 @@ export const DEFAULT_SHORTCUTS = {
   reloadStudio: 'mod+shift+r',
   toggleConsole: 'mod+shift+j',
   togglePreviewMode: 'l',
+  toggleEditorLock: 'ctrl+l',
   addNode: 'shift+a',
   arrangeNodes: 'shift+r',
   toggleLibrary: 'shift+l',
@@ -25,6 +26,7 @@ export const DEFAULT_SHORTCUTS = {
 
 export function getDefaultShortcut(action, platform = '') {
   const browserMac = platform === 'browser' && typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
+  if (action === 'toggleEditorLock' && platform === 'browser' && !browserMac) return 'ctrl+shift+l';
   if (action === 'redo' && platform !== 'macos' && !browserMac) return 'mod+y';
   return DEFAULT_SHORTCUTS[action] || '';
 }
