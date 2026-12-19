@@ -56,6 +56,7 @@ function countArguments(options = []) {
 export function SlashCommandStudioView({
   commandName,
   options = [],
+  readOnly = false,
   collaborators = [],
   canUndo = false,
   canRedo = false,
@@ -105,6 +106,7 @@ export function SlashCommandStudioView({
   }
 
   const updateDraft = (updater, isStructural = false) => {
+    if (readOnly) return;
     const next = typeof updater === 'function' ? updater(draft) : updater;
     onDraftChange?.(next, isStructural);
   };
@@ -121,7 +123,7 @@ export function SlashCommandStudioView({
     return next;
   }, true);
 
-  const apply = () => { if (!issue) onApply?.(cleanOptions(draft)); };
+  const apply = () => { if (!readOnly && !issue) onApply?.(cleanOptions(draft)); };
   const rootHasArguments = draft.some((item) => ![1, 2].includes(Number(item.type)));
   const rootHasCommands = draft.some((item) => [1, 2].includes(Number(item.type)));
   const rootArgumentIndexes = draft.flatMap((item, index) => [1, 2].includes(Number(item.type)) ? [] : [index]);
@@ -213,15 +215,15 @@ export function SlashCommandStudioView({
   return <section className="slash-command-studio" aria-label="Slash command argument editor">
     <header className="slash-command-studio-header">
       <button type="button" className="permission-studio-back" onClick={requestClose}><ArrowLeft size={16} /> Back</button>
-      <div className="permission-studio-title"><div><h1>Command options</h1><p>/{commandName || 'command'} · {countArguments(draft)} arguments</p></div></div>
+      <div className="permission-studio-title"><div><h1>Command options{readOnly && <span className="read-only-badge">Locked (Read only)</span>}</h1><p>/{commandName || 'command'} · {countArguments(draft)} arguments</p></div></div>
       <div className="slash-command-studio-header-actions">
-        <button type="button" className="icon-button" onClick={onUndo} disabled={!canUndo} title="Undo" aria-label="Undo slash command edit"><Undo2 size={15} /></button>
-        <button type="button" className="icon-button" onClick={onRedo} disabled={!canRedo} title="Redo" aria-label="Redo slash command edit"><Redo2 size={15} /></button>
-        <button type="button" className="permission-studio-apply" onClick={apply} disabled={Boolean(issue)}><Check size={15} /> Apply</button>
+        <button type="button" className="icon-button" onClick={onUndo} disabled={readOnly || !canUndo} title="Undo" aria-label="Undo slash command edit"><Undo2 size={15} /></button>
+        <button type="button" className="icon-button" onClick={onRedo} disabled={readOnly || !canRedo} title="Redo" aria-label="Redo slash command edit"><Redo2 size={15} /></button>
+        <button type="button" className="permission-studio-apply" onClick={apply} disabled={readOnly || Boolean(issue)}><Check size={15} /> Apply</button>
       </div>
     </header>
     {collaborators.length > 0 && <div className="slash-command-studio-toolbar"><span>Editing with {collaborators.map((peer) => peer.username).join(', ')}</span></div>}
-    <div className="slash-command-root-tools">
+    <div className="slash-command-root-tools" inert={readOnly || undefined}>
       <div className="slash-option-root-actions">
         <button type="button" disabled={draft.length >= MAX_OPTIONS || rootHasCommands} title={rootHasCommands ? 'Discord does not allow root arguments alongside subcommands or groups.' : 'Add a command argument'} onClick={() => { addItem([], newParameter(draft.length)); if (!rootHasArguments) setActiveTabKey('root-arguments'); }}><Plus size={14} /> Add argument</button>
         <button type="button" disabled={draft.length >= MAX_OPTIONS || rootHasArguments} title={rootHasArguments ? 'Remove the root arguments before adding subcommands.' : 'Add a subcommand'} onClick={() => { const item = newSubcommand(draft.length); addItem([], item); setActiveTabKey(item.id); }}><Plus size={14} /> Add subcommand</button>
@@ -230,7 +232,7 @@ export function SlashCommandStudioView({
       {rootHasArguments && <p role="status">This command uses root arguments. Discord does not allow subcommands or groups alongside them.</p>}
       {rootHasCommands && <p role="status">Choose a subcommand tab, or open a group tab to manage its subcommands. Add arguments inside a subcommand.</p>}
     </div>
-    <div className="slash-command-option-tabs" ref={tabsRef} onWheel={handleTabsWheel} role="tablist" aria-label="Slash command option sections">
+    <div className="slash-command-option-tabs" ref={tabsRef} onWheel={handleTabsWheel} role="tablist" aria-label="Slash command option sections" inert={readOnly || undefined}>
       {tabs.map((tab, index) => <button key={tab.key} type="button" role="tab" id={`slash-command-tab-${tab.key}`} aria-selected={activeTab.key === tab.key} aria-controls="slash-command-option-panel" tabIndex={activeTab.key === tab.key ? 0 : -1} onClick={() => setActiveTabKey(tab.key)} onKeyDown={(event) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
@@ -239,7 +241,7 @@ export function SlashCommandStudioView({
         event.currentTarget.parentElement?.querySelectorAll('[role="tab"]')[nextIndex]?.focus();
       }}>{tab.label}</button>)}
     </div>
-    <div className="slash-command-studio-scroll" onWheel={(event) => event.stopPropagation()} tabIndex={0} aria-label="Command option fields">
+    <div className="slash-command-studio-scroll" onWheel={(event) => event.stopPropagation()} tabIndex={0} aria-label="Command option fields" inert={readOnly || undefined}>
       <section className="slash-command-option-panel" id="slash-command-option-panel" role="tabpanel" aria-labelledby={`slash-command-tab-${activeTab.key}`}>
         {activeTab.type === 'start' ? <div className="slash-command-studio-empty"><strong>Set up this command</strong><span>Add root arguments for a slash command, or add subcommands to create separate actions.</span></div>
           : activeTab.type === 'arguments' ? renderOptionList(activeTab.indexes.map((index) => draft[index]), [], 0, activeTab.indexes, draft)
