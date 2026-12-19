@@ -96,6 +96,22 @@ const CRYPTO_NODE_TYPES = new Set([
   'action_crypto_encrypt', 'action_crypto_decrypt', 'action_crypto_random'
 ]);
 
+function getProjectMediaReference(assetId, mediaAssets, catalogError = '') {
+  const id = typeof assetId === 'string' ? assetId.trim() : '';
+  const asset = mediaAssets?.get(id);
+  const error = !id
+    ? 'Choose a project media file.'
+    : catalogError || (!asset ? 'The selected media ID was not found in the active project.' : '');
+  return {
+    asset_id: id,
+    filename: asset?.filename || '',
+    content_type: asset?.contentType || '',
+    byte_size: Number(asset?.size) || 0,
+    exists: Boolean(asset && !catalogError),
+    error
+  };
+}
+
 /**
  * find a submitted value inside nested modal components
  * @param {Array<object>} components
@@ -201,10 +217,15 @@ export class GraphRunner {
     if (graph?.enabled === false) return { executedNodeIds: [], traces: [], error: null, disabled: true };
     const { nodes = [], connections = [] } = graph;
     // index verified media so nodes can resolve project assets by id
+    let projectMediaCatalogError = '';
     const projectMediaById = (() => {
+      if (!context.projectDir) return new Map();
       try {
         const values = JSON.parse(fs.readFileSync(path.join(context.projectDir, 'media-assets.json'), 'utf8'));
-        if (!Array.isArray(values)) return new Map();
+        if (!Array.isArray(values) || values.length > 2000) {
+          projectMediaCatalogError = 'The project media catalog is invalid.';
+          return new Map();
+        }
         return new Map(values.flatMap((asset) => asset && typeof asset.id === 'string'
           && /^media_[0-9a-f-]{36}$/i.test(asset.id)
           && typeof asset.filename === 'string'
@@ -213,7 +234,10 @@ export class GraphRunner {
           && /^[a-f0-9]{64}$/i.test(asset.sha256)
           && Number.isSafeInteger(Number(asset.size)) && Number(asset.size) > 0
           ? [[asset.id, asset]] : []));
-      } catch { return new Map(); }
+      } catch (error) {
+        if (error.code !== 'ENOENT') projectMediaCatalogError = 'The project media catalog could not be read.';
+        return new Map();
+      }
     })();
     const resolvedProjectMedia = new Map();
     // load each referenced media file once and verify its contents
@@ -359,6 +383,11 @@ export class GraphRunner {
     const projectVariableValues = context.projectVariablesState instanceof Map ? context.projectVariablesState : new Map();
     // redact secrets introduced by graph values before logging or debugging
     const runtimeSecretValues = new Set();
+    const runtimeRedactedPayloadDigests = new Set();
+    const registerRedactedRuntimeValue = (value) => {
+      if (typeof value !== 'string' || !value) return;
+      runtimeRedactedPayloadDigests.add(createHash('sha256').update(value).digest('hex'));
+    };
     // track runtime secrets so logs and debug output can redact them
     const registerRuntimeSecretValue = (value, seen = new Set()) => {
       if (value === null || value === undefined || seen.has(value) && typeof value === 'object') return;
@@ -483,6 +512,7 @@ export class GraphRunner {
     };
     const containsSecretValue = (value) => {
       if (value === null || value === undefined) return false;
+      if (typeof value === 'string' && runtimeRedactedPayloadDigests.has(createHash('sha256').update(value).digest('hex'))) return true;
       for (const secret of secretValuesForRedaction()) {
         if (secret === null || secret === undefined || secret === '') continue;
         if (typeof value === 'string' && typeof secret === 'string' && value.includes(secret)) return true;
@@ -551,6 +581,8 @@ export class GraphRunner {
       try {
         const result = evaluateFunctionGraph(targetGraph, argumentValues, {
           ...context,
+          projectMediaById,
+          projectMediaCatalogError,
           templateResolutionOptions: templateResolutionOptions(),
           resolveFunctionVariable,
           resolveTemplateFunction: (nestedName, nestedValues, _nestedGraph, nestedStack) => resolveTemplateGraphFunction(nestedName, nestedValues, nestedStack)
@@ -767,6 +799,13 @@ export class GraphRunner {
       if (seen.has(cacheKey)) return undefined;
       seen.add(cacheKey);
 
+      if (sourceNode.type === 'data_project_media') {
+        const assetId = resolveDataInput(sourceNode, 'asset_id', sourceNode.data?.asset_id || '', seen);
+        const values = getProjectMediaReference(assetId, projectMediaById, projectMediaCatalogError);
+        for (const [id, value] of Object.entries(values)) dataCache.set(`${sourceNode.id}:${id}`, value);
+        return values[pinId];
+      }
+
       if (sourceNode.type.startsWith('data_')) {
         const definition = NodeDefinitions[sourceNode.type];
         const inputs = Object.fromEntries(getNodeInputs(sourceNode, connections, [...graphVariables, ...projectVariables]).map((pin) => [pin.id, resolveDataInput(sourceNode, pin.id, pin.defaultValue, seen)]));
@@ -839,6 +878,8 @@ export class GraphRunner {
         }));
         functionResult = evaluateFunctionGraph(targetGraph, argumentValues, {
           ...context,
+          projectMediaById,
+          projectMediaCatalogError,
           templateResolutionOptions: templateResolutionOptions(),
           resolveFunctionVariable,
           resolveTemplateFunction: (name, values, _callerGraph, callStack) => resolveTemplateGraphFunction(name, values, callStack)
@@ -1998,6 +2039,15 @@ export class GraphRunner {
             log
           });
           currentExecWires.push(...findExecContinuation(targetNode.id, wire.targetPinId));
+        } else if (targetNode.type === 'action_media_to_base64') {
+          const { executeProjectMediaNode } = await import('./nodes/runtime/project_media.js');
+          await executeProjectMediaNode(targetNode, {
+            resolveInput: (pinId, fallback) => resolveDataInput(targetNode, pinId, fallback),
+            setOutput: (pinId, value) => dataCache.set(`${targetNode.id}:${pinId}`, value),
+            context: { ...context, projectMediaById, projectMediaCatalogError, registerRedactedRuntimeValue },
+            log
+          });
+          currentExecWires.push(...findExecContinuation(targetNode.id, wire.targetPinId));
         } else if (NETWORK_NODE_TYPES.has(targetNode.type)) {
           const { executeNetworkNode } = await import('./nodes/runtime/network.js');
           await executeNetworkNode(targetNode, {
@@ -2131,6 +2181,11 @@ function evaluateFunctionGraph(graph, argumentValues, context, callStack) {
       const wire = inputWire(node.id, 'variable');
       const connected = wire ? resolveOutput(findNode(wire.sourceNodeId), wire.sourcePinId) : null;
       result = connected?.__arcVariableRef ? connected : { __arcVariableRef: true, variableId: node.data?.variableId, scope: node.data?.scope || 'graph' };
+    } else if (node.type === 'data_project_media') {
+      const assetId = resolveInput(node, 'asset_id', node.data?.asset_id || '');
+      const values = getProjectMediaReference(assetId, context.projectMediaById, context.projectMediaCatalogError);
+      for (const [id, value] of Object.entries(values)) cache.set(`${node.id}:${id}`, value);
+      result = values[pinId];
     } else if (node.type.startsWith('data_')) {
       const inputs = Object.fromEntries(getNodeInputs(node, connections, [...(graph.variables || []), ...(context.projectVariables || [])]).map((pin) => [pin.id, resolveInput(node, pin.id, pin.defaultValue)]));
       const values = evaluateDataNode(node.type, inputs, node.data || {});
