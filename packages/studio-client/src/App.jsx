@@ -1513,6 +1513,8 @@ export function App() {
   const [desktopFileImportBusy, setDesktopFileImportBusy] = useState(false);
   const desktopGraphImportHandlerRef = useRef(null);
   const desktopAssetImportHandlersRef = useRef({});
+  const droppedAssetQueueRef = useRef([]);
+  const openNextDroppedAssetRef = useRef(null);
   const [projectImportTrusted, setProjectImportTrusted] = useState(false);
   const [projectImportEncrypted, setProjectImportEncrypted] = useState(false);
   const [projectImportHasText, setProjectImportHasText] = useState(false);
@@ -2051,6 +2053,42 @@ export function App() {
       setFileDropCanvasBounds(null);
 
       if (!files.length) return;
+
+      const assetFiles = files.filter((file) => String(file.name || '').toLowerCase().endsWith('.asset.arc'));
+      if (assetFiles.length) {
+        if (files.length !== assetFiles.length) {
+          arcEvents.emit('toast:notify', { title: 'Drop ARC assets separately', message: 'Drop .asset.arc files without other file types.', type: 'warning' });
+          return;
+        }
+        if (assetFiles.length > 10) {
+          arcEvents.emit('toast:notify', { title: 'Asset limit reached', message: 'Drop up to 10 .asset.arc files at a time.', type: 'warning' });
+          return;
+        }
+        try {
+          const imports = [];
+          for (const file of assetFiles) {
+            if (file.size > MAX_PORTABLE_ASSET_FILE_BYTES) throw new Error(`${file.name || 'An asset'} exceeds the 140 MiB import limit.`);
+            const payload = JSON.parse(await file.text());
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+              || (payload.attachments !== undefined && !Array.isArray(payload.attachments))
+              || (payload.attachments?.length || 0) > 10) {
+              throw new Error(`${file.name || 'This asset'} has an invalid attachment list.`);
+            }
+            if (payload.format === 'arc-popup-modal' && payload.version === 1 && payload.modal && typeof payload.modal === 'object' && !Array.isArray(payload.modal)) {
+              imports.push({ file, kind: 'popup-modal' });
+            } else if (payload.format === 'arc-message-asset' && payload.version === 1) {
+              imports.push({ file, kind: payload.componentsV2Enabled === true ? 'components-v2' : 'embed' });
+            } else {
+              throw new Error(`${file.name || 'This file'} is not a supported ARC asset.`);
+            }
+          }
+          droppedAssetQueueRef.current.push(...imports);
+          openNextDroppedAssetRef.current?.();
+        } catch (error) {
+          arcEvents.emit('toast:notify', { title: 'Asset import failed', message: error.message || 'Could not read this asset file.', type: 'error' });
+        }
+        return;
+      }
 
       for (const file of files) {
         const name = file.name || '';
@@ -7883,6 +7921,18 @@ export function App() {
     openStudioInWorkspaceTab('popup-modal', { id: studio.collabId, kind: 'popup-modal', label: studio.name, route: studio.route }, () => setModalStudio(studio));
   }, [activeProjectId, activeTabId, openStudioInWorkspaceTab]);
   desktopAssetImportHandlersRef.current = { createEmbedAsset, createComponentsV2Asset, createModalAsset };
+  const openNextDroppedAsset = useCallback(() => {
+    const next = droppedAssetQueueRef.current.shift();
+    if (!next) return;
+    const handlers = desktopAssetImportHandlersRef.current;
+    if (next.kind === 'popup-modal') handlers.createModalAsset?.({ kind: 'popup-modal', mode: 'new' }, next.file);
+    else if (next.kind === 'components-v2') handlers.createComponentsV2Asset?.({ kind: 'components', mode: 'new', tab: 'components' }, next.file);
+    else handlers.createEmbedAsset?.({ kind: 'embed', mode: 'new', tab: 'embed' }, next.file);
+  }, []);
+  openNextDroppedAssetRef.current = openNextDroppedAsset;
+  const handleDroppedAssetResolved = useCallback(() => {
+    window.requestAnimationFrame(openNextDroppedAsset);
+  }, [openNextDroppedAsset]);
 
   const persistModalAsset = useCallback(async (nameOrStudio, modalData = null) => {
     if (!authToken) throw new Error('Sign in before saving a modal to this workspace.');
@@ -10539,6 +10589,7 @@ export function App() {
             initialViewState={studioViewStatesRef.current.get(embedStudio.collabId)}
             pendingImportFile={embedStudio.pendingImportFile}
             onPendingImportFileHandled={() => setEmbedStudio((current) => current?.pendingImportFile ? { ...current, pendingImportFile: null } : current)}
+            onImportResolved={handleDroppedAssetResolved}
             onViewStateChange={(viewState) => studioViewStatesRef.current.set(embedStudio.collabId, viewState)}
             isEmbedWired={Boolean(embedStudio.isEmbedWired)}
             isComponentsWired={Boolean(embedStudio.isComponentsWired)}
@@ -10665,6 +10716,7 @@ export function App() {
             initialViewState={studioViewStatesRef.current.get(modalStudio.collabId)}
             pendingImportFile={modalStudio.pendingImportFile}
             onPendingImportFileHandled={() => setModalStudio((current) => current?.pendingImportFile ? { ...current, pendingImportFile: null } : current)}
+            onImportResolved={handleDroppedAssetResolved}
             onViewStateChange={(viewState) => studioViewStatesRef.current.set(modalStudio.collabId, viewState)}
             assetName={modalStudio.name || ''}
             onNameChange={(name) => { setModalStudio((current) => { if (!current) return current; const next = { ...current, name, isDirty: true }; const draft = { name, modal: next.modal || {} }; if (current.collabId) sendCollaborationAction({ kind: 'studio-draft', studioId: current.collabId, studioType: 'popup-modal', draft }); return next; }); if (modalStudio.standaloneTab) { const label = name || 'Untitled modal'; setStudioWorkspaceTab((tab) => tab?.id === modalStudio.collabId ? { ...tab, label } : tab); setStudioWorkspaceTabs((tabs) => tabs.map((tab) => tab.id === modalStudio.collabId ? { ...tab, label } : tab)); } }}
