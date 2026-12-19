@@ -2105,6 +2105,14 @@ export class BotManager {
     if (this.botProfile) this.botProfile.intentSummary = intentPlan;
     this.client = new Client({ token: activeToken, intents });
     this.trackDiscordRESTClient(this.client.rest);
+    this.client.on('gatewayInfo', (info) => {
+      const recommendedShards = Number(info?.shards) || 1;
+      const remainingSessions = Number(info?.session_start_limit?.remaining);
+      this.log('GATEWAY', `Discord recommends ${recommendedShards} shard${recommendedShards === 1 ? '' : 's'} and reports ${Number.isFinite(remainingSessions) ? remainingSessions : 'an unknown number of'} identify sessions remaining.`);
+      if (recommendedShards > 1) {
+        this.log('WARN', `Discord recommends multiple Gateway shards for this bot. ARC Studio currently connects one shard, so event coverage may be incomplete.`);
+      }
+    });
     if (!this.applicationEmojis.length && this.botProfile?.application?.id) {
       try {
         const emojiResult = await this.client.rest.getApplicationEmojis(this.botProfile.application.id);
