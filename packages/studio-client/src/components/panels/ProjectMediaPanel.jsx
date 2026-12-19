@@ -29,7 +29,7 @@ function iconFor(asset) {
 }
 
 function MediaFileIcon({ asset, Icon }) {
-  if (getMediaFileIconType(asset) === 'arc') return <img className="project-media-arc-icon" src="/arc.png" alt="" />;
+  if (getMediaFileIconType(asset) === 'arc') return <img className="project-media-arc-icon" src="/arc.png" data-arc-theme-icon alt="" />;
   return <Icon size={30} aria-hidden="true" />;
 }
 
