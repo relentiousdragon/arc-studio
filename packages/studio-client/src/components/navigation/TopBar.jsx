@@ -29,22 +29,26 @@ function getCollaboratorColor(userId) {
 export function TopBar({
   tabs = [], loadingGraphIds = [], isWorkspaceLoading = false, graphTabStatuses = new Map(), projectCollaborators = [], activeTabId, studioTab = null, studioTabs = null, activeStudioTabId = null, saveFeedbackGraphId, hideGraphSave = false, botStatus = 'DISCONNECTED', botProfile, currentUser, graphTemplates = [], defaultGraphId = 'tab_slash_help',
   desktopMode = false, localWorkspace = false, workspaceLabel = '', activeProjectId = '', activeProjectName = '', uploadProgress = null, shortcutPlatform = 'windows', shortcuts = {}, canManageTeam = false,
-  isLocked = false, lockLabel = 'canvas', onToggleLock, onSelectTab, onSelectStudioTab, onCloseStudioTab, onFollowCollaborator,
+  isLocked = false, isClientLocked = false, isSharedLocked = false, sharedLockUsername = '', lockLabel = 'canvas', onToggleLock, onToggleSharedLock, onSelectTab, onSelectStudioTab, onCloseStudioTab, onFollowCollaborator,
   onAddTab, onAddBlankGraph, onAddFunctionGraph, onNewEmbed, onUseTemplate, onCloseTab, onSaveGraph, onRenameGraph, onDuplicateGraph, onSetDefault, onOpenSettings, onOpenUsers, onLogout,
   onOpenBotSettings, onStartBot, onStopBot, onUndo, onRedo, canUndo = false, canRedo = false, onValidate, validationStatus = 'warning', validationErrors = 0, validationWarnings = 0, onSwitchWorkspace, networkOnline = true, appUpdate = null, downloadedUpdateReady = null, updateInstalling = false, serverUpdateAvailable = false, onOpenStudioUpdate
 }) {
   const [tabMenu, setTabMenu] = useState(null);
   const [newGraphMenu, setNewGraphMenu] = useState(null);
+  const [lockMenu, setLockMenu] = useState(null);
   const [brandExpanded, setBrandExpanded] = useState(true);
   const tabMenuRef = useRef(null);
   const newGraphMenuRef = useRef(null);
+  const lockMenuRef = useRef(null);
   const graphTabsRef = useRef(null);
   const startupTabFocusRef = useRef(true);
   const uiScale = getArcUiScale();
   const shortcutModifier = shortcutPlatform === 'macos' ? '⌘' : 'Ctrl';
   const redoShortcut = shortcutPlatform === 'macos' ? `${shortcutModifier} + Shift + Z` : `${shortcutModifier} + Y`;
   const connected = botStatus === 'ONLINE';
-  const lockTitle = !onToggleLock ? `Editing ${lockLabel} is unavailable` : `${isLocked ? 'Unlock' : 'Lock'} ${lockLabel}${lockLabel === 'canvas' ? '' : ' for everyone'}`;
+  const lockTitle = !onToggleLock
+    ? `Editing ${lockLabel} is unavailable`
+    : `${isClientLocked ? 'Unlock' : 'Lock'} ${lockLabel} for me${localWorkspace ? '.' : '. Right click for the shared lock.'}`;
   const statusLabel = connected ? 'Connected' : botStatus === 'CONNECTING' ? 'Connecting' : botStatus === 'ERROR' ? 'Error' : 'Offline';
   const visibleStudioTabs = studioTabs || (studioTab ? [studioTab] : []);
   const studioTabsBeforeGraph = new Map();
@@ -114,7 +118,7 @@ export function TopBar({
   }, [desktopMode, tabs.length]);
 
   useEffect(() => {
-    if (!tabMenu && !newGraphMenu) return undefined;
+    if (!tabMenu && !newGraphMenu && !lockMenu) return undefined;
     const close = (event) => {
       if (event.type === 'pointerdown' && event.target instanceof Node && tabMenuRef.current?.contains(event.target)) return;
       setTabMenu(null);
@@ -123,19 +127,27 @@ export function TopBar({
       if (event.type === 'pointerdown' && event.target instanceof Node && newGraphMenuRef.current?.contains(event.target)) return;
       setNewGraphMenu(null);
     };
+    const closeLockMenu = (event) => {
+      if (event.type === 'pointerdown' && event.target instanceof Node && lockMenuRef.current?.contains(event.target)) return;
+      setLockMenu(null);
+    };
     document.addEventListener('pointerdown', close, true);
     document.addEventListener('pointerdown', closeNewGraph, true);
+    document.addEventListener('pointerdown', closeLockMenu, true);
     document.addEventListener('keydown', close);
     document.addEventListener('keydown', closeNewGraph);
-    const removePageBlurListener = onPageBlur(() => { setTabMenu(null); setNewGraphMenu(null); });
+    document.addEventListener('keydown', closeLockMenu);
+    const removePageBlurListener = onPageBlur(() => { setTabMenu(null); setNewGraphMenu(null); setLockMenu(null); });
     return () => {
       document.removeEventListener('pointerdown', close, true);
       document.removeEventListener('pointerdown', closeNewGraph, true);
+      document.removeEventListener('pointerdown', closeLockMenu, true);
       document.removeEventListener('keydown', close);
       document.removeEventListener('keydown', closeNewGraph);
+      document.removeEventListener('keydown', closeLockMenu);
       removePageBlurListener();
     };
-  }, [tabMenu, newGraphMenu]);
+  }, [tabMenu, newGraphMenu, lockMenu]);
 
   return (
     <header className="topbar">
@@ -234,9 +246,33 @@ export function TopBar({
         </div>
 
         <span className="topbar-separator" />
-        <button className={`topbar-icon-button ${isLocked ? 'is-selected' : ''}`} onClick={onToggleLock} title={lockTitle} aria-label={lockTitle} disabled={!onToggleLock}>
+        <button
+          className={`topbar-icon-button topbar-lock-button ${isLocked ? 'is-selected' : ''}`}
+          onClick={onToggleLock}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            if (localWorkspace) return;
+            const width = 228 * uiScale;
+            const height = 88 * uiScale;
+            setLockMenu({
+              x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)) / uiScale,
+              y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)) / uiScale
+            });
+          }}
+          title={lockTitle}
+          aria-label={lockTitle}
+          aria-pressed={isLocked}
+          disabled={!onToggleLock}
+        >
           {isLocked ? <LockKeyhole size={16} /> : <LockOpen size={16} />}
+          {isSharedLocked && <span className="topbar-lock-shared-badge" title={`Locked for everyone${sharedLockUsername ? ` by ${sharedLockUsername}` : ''}`}><Users size={9} /></span>}
         </button>
+        {lockMenu && createPortal(<div ref={lockMenuRef} className="graph-context-menu lock-context-menu" style={{ left: lockMenu.x, top: lockMenu.y, transform: `scale(${uiScale})`, transformOrigin: 'top left' }} onPointerDown={(event) => event.stopPropagation()}>
+          {isSharedLocked && <div className="context-menu-heading lock-context-status"><LockKeyhole size={13} /><span>Locked for everyone{sharedLockUsername ? ` by ${sharedLockUsername}` : ''}</span></div>}
+          <button disabled={!onToggleSharedLock} title={!onToggleSharedLock ? 'Connect to an editable shared workspace to change this lock' : ''} onClick={() => { onToggleSharedLock?.(); setLockMenu(null); }}>
+            <Users size={14} /> {isSharedLocked ? 'Unlock for everyone' : 'Lock for everyone'}
+          </button>
+        </div>, document.body)}
         {uploadProgress && <div className="topbar-upload-progress" role="status" aria-live="polite"><span>Uploading attachments</span><progress max="100" value={uploadProgress.percent} /><b>{uploadProgress.percent}%</b></div>}
         {!hideGraphSave && (activeGraphUnsaved || showSavedFeedback) && <button className={`save-button ${showSavedFeedback ? 'is-saved' : ''}`} onClick={showSavedFeedback ? undefined : onSaveGraph} disabled={showSavedFeedback} title={showSavedFeedback ? 'Saved' : `Save graph (${shortcutModifier} + S)`}><>{showSavedFeedback ? <Check size={15} /> : <Save size={15} />}<span>{showSavedFeedback ? 'Saved' : 'Save'}</span></></button>}
 
