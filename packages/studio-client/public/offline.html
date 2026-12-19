@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#171a1f">
     <title>ARC Studio</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="/arc.png">
+    <link rel="apple-touch-icon" href="/arc.png">
     <script>
       (() => {
         const savedTheme = document.cookie.split('; ').find((item) => item.startsWith('arc_theme='))?.split('=')[1];
@@ -34,9 +36,24 @@
   </head>
   <body>
     <main aria-label="Workspace connection status">
-      <div class="brand"><img src="/arc.png" alt="ARC Studio logo"><span>ARC STUDIO</span></div>
+      <div class="brand"><img src="/arc.png" data-arc-theme-icon alt="ARC Studio logo"><span>ARC STUDIO</span></div>
       <div class="divider" aria-hidden="true"></div>
       <div class="message"><p>Unable to connect to this private workspace.</p></div>
     </main>
+    <script>
+      try {
+        const palettes = ['default', 'cappuccino', 'crimson', 'neon-chiral', 'midnight', 'sunset', 'retro', 'monotone', 'kawaii'];
+        const storedPalette = localStorage.getItem('arc_color_theme');
+        const palette = palettes.includes(storedPalette) ? storedPalette : 'default';
+        const settings = JSON.parse(localStorage.getItem('arc_editor_settings') || '{}');
+        const choices = ['auto', ...palettes];
+        const choice = choices.includes(settings.appIconTheme) ? settings.appIconTheme : 'auto';
+        const theme = choice === 'auto' ? palette : choice;
+        const iconPath = `/theme-icons/${theme}-128.png`;
+        document.querySelectorAll('[data-arc-theme-icon]').forEach((image) => { image.src = iconPath; });
+        document.querySelector('link[rel="icon"]')?.setAttribute('href', `/theme-icons/${theme}-32.png`);
+        document.querySelector('link[rel="apple-touch-icon"]')?.setAttribute('href', `/theme-icons/${theme}-180.png`);
+      } catch {}
+    </script>
   </body>
 </html>
