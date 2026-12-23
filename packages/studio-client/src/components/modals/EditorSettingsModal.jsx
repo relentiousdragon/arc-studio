@@ -110,6 +110,7 @@ export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSetting
   const [clientAccessLoading, setClientAccessLoading] = useState(false);
   const [clientAccessSaving, setClientAccessSaving] = useState(false);
   const [clientAccessMessage, setClientAccessMessage] = useState('');
+  const canvasQuality = ['auto', 'fast', 'optimal', 'quality'].includes(settings.canvasQuality) ? settings.canvasQuality : 'fast';
   const updateCheckCooldownSeconds = Math.max(0, Math.ceil((updateCheckCooldownUntil - updateCheckClock) / 1000));
   useEffect(() => {
     const incomingUntil = Number(externalUpdateCheckCooldownUntil) || 0;
@@ -346,8 +347,16 @@ export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSetting
 
     {activeTab === 'canvas' && <div className="settings-section settings-tab-content">
       <div className="settings-section-heading"><span>Canvas behavior</span></div>
-      <SelectInput searchId="canvas-quality" label="Canvas quality" value={['auto', 'fast', 'optimal', 'quality'].includes(settings.canvasQuality) ? settings.canvasQuality : 'fast'} options={[{ value: 'auto', label: 'Auto' }, { value: 'fast', label: 'Fast' }, { value: 'optimal', label: 'Optimal' }, { value: 'quality', label: 'Quality' }]} onChange={(value) => update('canvasQuality', value)} />
-      <Toggle searchId="snap-to-grid" label="Snap to grid" description="Align nodes while dragging" checked={settings.snapToGrid ?? true} onChange={(value) => update('snapToGrid', value)} />
+      <div className="appearance-choice-setting" data-setting-id="canvas-quality">
+        <span className="appearance-choice-label">Canvas quality</span>
+        <div className="appearance-choice-cards canvas-quality-choice-cards" role="radiogroup" aria-label="Canvas quality">
+          {[{ value: 'auto', label: 'Auto' }, { value: 'fast', label: 'Fast' }, { value: 'optimal', label: 'Optimal' }, { value: 'quality', label: 'Quality' }].map((option) => <button key={option.value} type="button" role="radio" aria-checked={canvasQuality === option.value} className={`appearance-choice-card${canvasQuality === option.value ? ' is-selected' : ''}`} onClick={() => update('canvasQuality', option.value)}>{option.label}</button>)}
+        </div>
+      </div>
+      <Toggle searchId="node-abstraction" label="Node abstraction" description="Replace nodes with abstract cards below 30% zoom. Wire editing is disabled while abstraction is active." checked={settings.nodeAbstraction === true} onChange={(value) => update('nodeAbstraction', value)} />
+      <Toggle searchId="canvas-minimap" label="Show minimap" description="Show automatically on graphs with more than 27 nodes. Hold Shift + Space to toggle it for the current graph." checked={settings.showMinimap === true} onChange={(value) => update('showMinimap', value)} />
+      <Toggle searchId="canvas-sections-notes" label="Show Sections and Notes bar" description="Show the graph sections and notes list in the top left of the canvas." checked={settings.showCanvasTimeline !== false} onChange={(value) => update('showCanvasTimeline', value)} />
+      <Toggle searchId="snap-to-grid" label="Snap to grid" description="Align nodes to the visible grid while dragging. Hold Shift to bypass snapping." checked={settings.snapToGrid ?? true} onChange={(value) => update('snapToGrid', value)} />
       <Toggle searchId="zoom-canvas-wheel" label="Zoom with mouse wheel" description="Zoom the canvas without holding Ctrl or ⌘" checked={settings.zoomCanvasWithScroll ?? false} onChange={(value) => update('zoomCanvasWithScroll', value)} />
       <Toggle searchId="right-click-pan" label="Right-click to pan canvas" description="Drag with right-click to move the canvas and use left-click for its context menu" checked={settings.canvasRightClickPan ?? false} onChange={(value) => update('canvasRightClickPan', value)} />
       <Toggle searchId="canvas-grid" label="Canvas grid" description="Show the canvas dot pattern" checked={settings.showGrid ?? true} onChange={(value) => update('showGrid', value)} />
@@ -536,7 +545,7 @@ export function EditorSettingsModal({ isOpen, onClose, settings, onUpdateSetting
       <div className="settings-section-heading"><span>Project logs</span></div>
       <p className="settings-description">Log files are stored with this project and pruned using the selected retention period.</p>
       {canManageLogRetention ? <SelectInput searchId="file-retention" label="File retention" value={logRetention} options={[{ value: 'default', label: 'Global default' }, ...[1, 7, 14, 30, 90, 365].map((days) => ({ value: String(days), label: `${days} days` })), { value: 'forever', label: 'Keep forever' }]} onChange={saveLogRetention} /> : <p className="settings-description" data-setting-id="file-retention">Retention: {logRetention === 'default' ? 'Global default' : logRetention === 'forever' ? 'Kept forever' : `${logRetention} days`}</p>}
-      <small className="settings-shortcut-hint">{canManageLogRetention ? (logRetentionMessage || 'The global default is set by LOG_RETENTION_DAYS.') : 'Only a workspace owner can change log retention.'}</small>
+      {canManageLogRetention && <small className="settings-shortcut-hint">{logRetentionMessage || 'The global default is set by LOG_RETENTION_DAYS.'}</small>}
       {(!desktopMode || !localWorkspace) && <>
         <div className="settings-section-heading settings-activity-heading"><span>Discord activity log</span></div>
         {canManageActivityWebhook ? <>
