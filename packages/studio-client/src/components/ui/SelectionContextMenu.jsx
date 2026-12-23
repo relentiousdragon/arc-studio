@@ -36,6 +36,7 @@ export function SelectionContextMenu() {
     const onContextMenu = (event) => {
       if (event.altKey) return;
       if (event.target instanceof Element && event.target.closest('[data-node-card-id]')) return;
+      if (event.target instanceof Element && event.target.closest('.graph-tab, .graph-tabs')) return;
       const text = readSelectedText(event.target);
       if (!text) return;
       event.preventDefault();
