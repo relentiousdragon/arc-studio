@@ -347,7 +347,7 @@ export function SplashScreen({
     return () => media.removeEventListener('change', update);
   }, []);
   useEffect(() => {
-    if (!xmas || reducedMotion) return undefined;
+    if (!xmas || !seasonalEffectsEnabled || reducedMotion) return undefined;
     const canvas = snowCanvasRef.current;
     if (!canvas) return undefined;
     let cancelled = false;
@@ -359,9 +359,9 @@ export function SplashScreen({
       cancelled = true;
       stopSnow();
     };
-  }, [xmas, reducedMotion]);
+  }, [xmas, seasonalEffectsEnabled, reducedMotion]);
   useEffect(() => {
-    if (!halloween) return undefined;
+    if (!halloween || !seasonalEffectsEnabled) return undefined;
     const canvas = halloweenCanvasRef.current;
     if (!canvas) return undefined;
     let cancelled = false;
@@ -373,7 +373,7 @@ export function SplashScreen({
       cancelled = true;
       stopHalloween();
     };
-  }, [halloween, reducedMotion]);
+  }, [halloween, seasonalEffectsEnabled]);
   useEffect(() => {
     const message = SETUP_TAGLINE;
     if (!needsSetup || lowPower || reducedMotion) {
