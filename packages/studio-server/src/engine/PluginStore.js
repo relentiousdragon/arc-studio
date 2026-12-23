@@ -8,6 +8,7 @@ import { dataDir } from '../storage.js';
 import { NodeDefinitions, registerAdapterNodeDefinitions, registerFailedNodeTypes } from './NodeRegistry.js';
 import { FUNCTION_ARGUMENT_VALUE_TYPES, functionArgumentPinId, functionInputPinType, functionReturnInputPinId, functionReturnOutputPinId, getFunctionGraphArguments, getFunctionGraphReturnValues, getFunctionInputArguments, getFunctionReturnValues } from './FunctionGraphContract.js';
 import { inspectAdapterBytes, runWasmAdapter } from './WasmAdapterRuntime.js';
+import { normalizeWasmAdapterInput, validateWasmAdapterOutput, validateWasmAdapterPinDefault } from './WasmAdapterValues.js';
 import { CryptoEngine } from '../security/CryptoEngine.js';
 import { serverConfig } from '../config.js';
 
@@ -493,10 +494,15 @@ function validateAdapterManifest(manifest) {
     if (!Array.isArray(pins) || pins.length > 32) throw new Error(`Adapter ${group} must contain at most 32 pins.`);
     const ids = new Set();
     for (const pin of pins) {
-      if (!pin || !/^[a-z][a-z0-9_]{0,47}$/.test(pin.id || '') || ids.has(pin.id) || !['string', 'number', 'boolean', 'exec'].includes(pin.type) || typeof pin.label !== 'string') throw new Error(`Adapter ${group} contains an invalid pin.`);
+      if (!pin || !/^[a-z][a-z0-9_]{0,47}$/.test(pin.id || '') || ids.has(pin.id) || !['string', 'number', 'boolean', 'object', 'array', 'exec'].includes(pin.type) || typeof pin.label !== 'string') throw new Error(`Adapter ${group} contains an invalid pin.`);
       if (pin.type === 'exec' && (pin.id !== 'exec' || (group === 'outputs' && pin.id !== 'exec'))) throw new Error('Execution pins must use the ID “exec”.');
       if (pin.type === 'exec' && pin.defaultValue !== undefined) throw new Error('Execution pins cannot have default values.');
-      if (pin.defaultValue !== undefined && !['string', 'number', 'boolean'].includes(typeof pin.defaultValue)) throw new Error(`Adapter pin ${pin.id} has an invalid default value.`);
+      if (pin.defaultValue !== undefined && !(
+        pin.type === 'array' ? Array.isArray(pin.defaultValue)
+          : pin.type === 'object' ? pin.defaultValue !== null && typeof pin.defaultValue === 'object' && !Array.isArray(pin.defaultValue)
+            : ['string', 'number', 'boolean'].includes(typeof pin.defaultValue)
+      )) throw new Error(`Adapter pin ${pin.id} has an invalid default value.`);
+      validateWasmAdapterPinDefault(pin);
       ids.add(pin.id);
     }
     return pins.map((pin) => ({ id: pin.id, label: pin.label.slice(0, 80), type: pin.type, ...(pin.defaultValue !== undefined ? { defaultValue: pin.defaultValue } : {}), ...(['json', 'json-schema'].includes(pin.editor) && pin.type === 'string' ? { editor: pin.editor } : {}) }));
@@ -1722,15 +1728,8 @@ export class PluginStore {
     const safeInputs = {};
     for (const pin of node.inputs) {
       if (pin.type === 'exec') continue;
-      let value = inputs?.[pin.id] ?? pin.defaultValue;
-      if (pin.type === 'string') {
-        value = String(value ?? '');
-        if (Buffer.byteLength(value, 'utf8') > manifest.limits.inputBytes) throw new Error(`Input “${pin.label}” exceeds the adapter's ${manifest.limits.inputBytes.toLocaleString()} byte limit.`);
-      } else if (pin.type === 'number') {
-        value = Number(value);
-        if (!Number.isFinite(value)) throw new Error(`Input “${pin.label}” must be a finite number.`);
-      } else if (pin.type === 'boolean') value = Boolean(value);
-      safeInputs[pin.id] = value;
+      const value = inputs?.[pin.id] ?? pin.defaultValue;
+      safeInputs[pin.id] = normalizeWasmAdapterInput(pin, value, manifest.limits.inputBytes);
     }
     if (Buffer.byteLength(JSON.stringify(safeInputs), 'utf8') > 1_048_576) throw new Error('Combined adapter inputs exceed the 1 MiB request limit.');
     const modulePath = path.join(adapterDirectory(plugin.id, plugin.version), 'adapter.wasm');
@@ -1745,11 +1744,7 @@ export class PluginStore {
       if (pin.type === 'exec') continue;
       const value = result[pin.id];
       if (value === undefined) continue;
-      if (pin.type === 'string' && typeof value !== 'string') throw new Error(`Adapter returned a non-text value for output “${pin.label}”.`);
-      if (pin.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) throw new Error(`Adapter returned an invalid number for output “${pin.label}”.`);
-      if (pin.type === 'boolean' && typeof value !== 'boolean') throw new Error(`Adapter returned an invalid boolean for output “${pin.label}”.`);
-      if (typeof value === 'string' && Buffer.byteLength(value, 'utf8') > manifest.limits.outputBytes) throw new Error(`Output “${pin.label}” exceeds the adapter's ${manifest.limits.outputBytes.toLocaleString()} byte limit.`);
-      outputs[pin.id] = value;
+      outputs[pin.id] = validateWasmAdapterOutput(pin, value, manifest.limits.outputBytes);
     }
     return outputs;
   }
