@@ -1,16 +1,25 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CanvasNode } from '../nodes/CanvasNode.jsx';
+import { CanvasMinimap } from './CanvasMinimap.jsx';
 import { BuiltInNodeDefinitions, functionArgumentPinId, functionInputPinType, functionReturnInputPinId, functionReturnOutputPinId, getFunctionGraphArguments, getFunctionGraphControlOutputs, getFunctionGraphReturnValues, getFunctionInputArguments, getFunctionReturnValues, getNodeArgumentPins, getNodeTemplateInputPins, isConvertiblePinPair, PinColors, getTextTemplateSlots, resolveDynamicNodePins } from '../nodes/nodeDefinitions.js';
 import { ChevronDown, ChevronUp, FastForward, FileCode2, FolderTree, Hand, Link2, LockKeyhole, LockOpen, Maximize, Minus, MousePointer2, Plus, Scissors, Search, StepForward, Trash2, Type, X } from 'lucide-react';
 import { embedBlockPins, getEmbedBlocks, getEmbedFieldSocketLabels } from '../nodes/EmbedNodeBuilder.jsx';
 import { getArcUiScale } from '../../core/uiScale.js';
 import { DEFAULT_SHORTCUTS, formatShortcut, shortcutMatches } from '../../core/shortcuts.js';
 import { AUTO_QUALITY_SWITCH_COOLDOWN_MS, commitPendingAutoCanvasQuality, createAutoCanvasQualityController, recordAutoCanvasFrame, resetAutoCanvasQualityController } from '../../core/canvasQuality.js';
+import { getCanvasGridBackgroundOffset, getCanvasGridPatternSize, shouldSnapCanvasPosition, snapCanvasPositionToGrid } from '../../core/canvasGrid.js';
+import { CANVAS_SEMANTIC_ZOOM, getCanvasAbstractPinIds, getCanvasAbstractWireStartPosition, getCanvasCollaboratorCursorScale, getNextCanvasSemanticZoomLevel, getSemanticNodeTop, getSemanticSocketOffset } from '../../core/canvasSemanticZoom.js';
+import { getCanvasAbstractNodeScales } from '../../core/canvasAbstractScales.js';
+import { getCanvasNodeNudgeDelta } from '../../core/canvasNodeNudge.js';
+import { getCanvasNodeDisplaySize } from '../../core/canvasNodeDisplaySize.js';
+import { shouldCenterCanvasTagGroupLabel } from '../../core/canvasTagGroupLabel.js';
+import { getCanvasMarqueeNodeBounds } from '../../core/canvasMarquee.js';
+import { avoidCanvasOverlayObstacles } from '../../core/canvasOffscreenIndicator.js';
 import { onPageBlur } from '../../core/pageFocus.js';
 import { readAppStorage, writeAppStorage } from '../../core/storage.js';
 import { getNodesNearInputSockets } from '../../core/nodeSocketVisibility.js';
-import { getRemoteCursorInterpolationDuration } from '../../core/collaborationMotion.js';
+import { getRemoteCursorInterpolationDuration, interpolateRemoteCursorPosition } from '../../core/collaborationMotion.js';
 import { getRemoteSocketRevealByNode } from '../../core/collaborationSocketReveal.js';
 import { arcEvents } from '../../core/ArcEvents.js';
 import { Modal } from '../ui/Modal.jsx';
@@ -19,10 +28,12 @@ import { DiscordTextField } from '../ui/DiscordTextField.jsx';
 import { CustomEmoji } from '../ui/CustomEmoji.jsx';
 import { ContextMenuSubmenu } from '../ui/ContextMenuSubmenu.jsx';
 import { playUiSound, unlockUiSounds } from '../../core/uiSounds.js';
+import { CanvasAbstractNode } from './CanvasAbstractNode.jsx';
 //
 const GRID_SIZE = 24;
 const NODE_DRAG_THRESHOLD = 4;
 const NODE_WIDTH = 248;
+const KEYBOARD_NUDGE_MINIMAP_DELAY_MS = 1550;
 const EMPTY_PIN_SET = new Set();
 const EMPTY_TEMPLATE_PREVIEW_VALUES = Object.freeze({});
 const EMPTY_REMOTE_NODE_STATE = Object.freeze({});
@@ -347,56 +358,70 @@ function GraphChatBubble({ bubble, isOwn, zoom, displayScale, onMove }) {
   </div>;
 }
 
-function RemoteCollaborationCursor({ peer }) {
+function RemoteCollaborationCursor({ peer, scale }) {
   const elementRef = useRef(null);
   const displayedRef = useRef(null);
-  const lastUpdateRef = useRef(0);
+  const targetRef = useRef(null);
+  const animationFrameRef = useRef(null);
+  const lastFrameAtRef = useRef(0);
   const cursor = peer.action.cursor;
   useLayoutEffect(() => {
     const element = elementRef.current;
     if (!element || !Number.isFinite(cursor?.x) || !Number.isFinite(cursor?.y)) return undefined;
-    const receivedAt = performance.now();
     const target = { x: cursor.x, y: cursor.y };
+    targetRef.current = target;
     if (!displayedRef.current) {
       displayedRef.current = target;
       element.style.transform = `translate3d(${target.x}px, ${target.y}px, 0)`;
-      lastUpdateRef.current = receivedAt;
       return undefined;
     }
-    const from = displayedRef.current;
-    const duration = getRemoteCursorInterpolationDuration(lastUpdateRef.current, receivedAt);
-    lastUpdateRef.current = receivedAt;
-    let frame = 0;
-    const startedAt = performance.now();
+    if (animationFrameRef.current !== null) return undefined;
+    lastFrameAtRef.current = performance.now();
     const step = (now) => {
-      const progress = Math.min(1, (now - startedAt) / duration);
-      const eased = 1 - (1 - progress) ** 3;
-      const point = { x: from.x + (target.x - from.x) * eased, y: from.y + (target.y - from.y) * eased };
+      animationFrameRef.current = null;
+      const current = displayedRef.current;
+      const latestTarget = targetRef.current;
+      if (!element || !current || !latestTarget) return;
+      if (Math.hypot(latestTarget.x - current.x, latestTarget.y - current.y) <= 0.2) {
+        displayedRef.current = latestTarget;
+        element.style.transform = `translate3d(${latestTarget.x}px, ${latestTarget.y}px, 0)`;
+        lastFrameAtRef.current = 0;
+        return;
+      }
+      const point = interpolateRemoteCursorPosition(current, latestTarget, now - lastFrameAtRef.current);
       displayedRef.current = point;
       element.style.transform = `translate3d(${point.x}px, ${point.y}px, 0)`;
-      if (progress < 1) frame = requestAnimationFrame(step);
-      else { displayedRef.current = target; element.style.transform = `translate3d(${target.x}px, ${target.y}px, 0)`; }
+      lastFrameAtRef.current = now;
+      animationFrameRef.current = requestAnimationFrame(step);
     };
-    frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
+    animationFrameRef.current = requestAnimationFrame(step);
   }, [cursor?.x, cursor?.y, peer.updatedAt]);
+  useEffect(() => () => {
+    if (animationFrameRef.current !== null) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
+  }, []);
   const idle = peer.action.kind === 'idle' || peer.action.cursorIdle;
-  return <div ref={elementRef} className={`canvas-collaborator-cursor is-${idle ? 'idle' : peer.action.mode || peer.action.kind}`} style={{ '--collaborator-color': idle ? '#858c98' : peer.color }}>
-    {peer.action.mode === 'text' ? <Type size={16} strokeWidth={2.4} /> : peer.action.mode === 'cut' ? <Scissors size={16} strokeWidth={2.4} /> : ['node-drag', 'note-drag', 'library-drag', 'pan'].includes(peer.action.kind) || peer.action.mode === 'pan' ? <Hand size={17} strokeWidth={2.4} /> : <MousePointer2 size={17} strokeWidth={2.4} />}
-    <span>{peer.username}</span>
-    {peer.action.mode === 'chat-typing' && <span className="canvas-chat-typing-indicator" title="Typing" aria-label="Typing"><i /><i /><i /></span>}
-    {peer.action.kind === 'wire-drag' && <small>Connecting</small>}
-    {peer.action.kind === 'arrow-drag' && <small>Drawing arrow</small>}
-    {peer.action.kind === 'node-drag' && <small>Moving {peer.action.nodeIds?.length > 1 ? `${peer.action.nodeIds.length} nodes` : 'node'}</small>}
-    {peer.action.kind === 'note-drag' && <small>Moving note</small>}
-    {peer.action.kind === 'node-edit' && <small>Editing node</small>}
-    {peer.action.kind === 'library-drag' && <small>Adding {peer.action.label || 'node'}</small>}
-    {peer.action.kind === 'studio-focus' && <small>Editing {peer.action.label || peer.action.studioType}</small>}
-    {peer.action.kind === 'studio-draft' && <small>Editing {peer.action.studioType === 'text' ? 'text' : peer.action.studioType === 'arguments' ? 'command arguments' : 'embed'}</small>}
+  return <div ref={elementRef} className={`canvas-collaborator-cursor is-${idle ? 'idle' : peer.action.mode || peer.action.kind}`} style={{ '--collaborator-color': idle ? '#858c98' : peer.color, '--cursor-scale': scale }}>
+    <div className="canvas-collaborator-cursor-content">
+      {peer.action.mode === 'text' ? <Type size={16} strokeWidth={2.4} /> : peer.action.mode === 'cut' ? <Scissors size={16} strokeWidth={2.4} /> : ['node-drag', 'note-drag', 'library-drag', 'pan'].includes(peer.action.kind) || peer.action.mode === 'pan' ? <Hand size={17} strokeWidth={2.4} /> : <MousePointer2 size={17} strokeWidth={2.4} />}
+      <span>{peer.username}</span>
+      {peer.action.mode === 'chat-typing' && <span className="canvas-chat-typing-indicator" title="Typing" aria-label="Typing"><i /><i /><i /></span>}
+      {peer.action.kind === 'tag-group' && peer.action.operation === 'creating' && <small>Creating color section</small>}
+      {peer.action.kind === 'wire-drag' && <small>Connecting</small>}
+      {peer.action.kind === 'arrow-drag' && <small>Drawing arrow</small>}
+      {peer.action.kind === 'node-drag' && <small>Moving {peer.action.nodeIds?.length > 1 ? `${peer.action.nodeIds.length} nodes` : 'node'}</small>}
+      {peer.action.kind === 'note-drag' && <small>Moving note</small>}
+      {peer.action.kind === 'node-edit' && <small>{peer.action.mode === 'rename' ? 'Renaming node' : 'Editing node'}</small>}
+      {peer.action.kind === 'library-drag' && <small>Adding {peer.action.label || 'node'}</small>}
+      {peer.action.kind === 'studio-focus' && <small>Editing {peer.action.label || peer.action.studioType}</small>}
+      {peer.action.kind === 'studio-draft' && <small>Editing {peer.action.studioType === 'text' ? 'text' : peer.action.studioType === 'arguments' ? 'command arguments' : 'embed'}</small>}
+    </div>
   </div>;
 }
 
-function RemoteWirePreview({ peer, computePath }) {
+function RemoteWirePreview({ peer, start, computePath, abstract = false }) {
   const pathRef = useRef(null);
   const circleRef = useRef(null);
   const displayedRef = useRef(null);
@@ -404,7 +429,7 @@ function RemoteWirePreview({ peer, computePath }) {
   const lastStartRef = useRef('');
   const computePathRef = useRef(computePath);
   computePathRef.current = computePath;
-  const { start, cursor } = peer.action;
+  const { cursor } = peer.action;
   useLayoutEffect(() => {
     if (!Number.isFinite(cursor?.x) || !Number.isFinite(cursor?.y) || !start) return undefined;
     const receivedAt = performance.now();
@@ -415,7 +440,7 @@ function RemoteWirePreview({ peer, computePath }) {
       displayedRef.current = target;
       lastStartRef.current = startKey;
       lastUpdateRef.current = receivedAt;
-      if (pathRef.current) pathRef.current.setAttribute('d', computePathRef.current(start.x, start.y, target.x, target.y));
+      if (pathRef.current) pathRef.current.setAttribute('d', computePathRef.current(start.x, start.y, target.x, target.y, abstract ? 'straight' : undefined));
       if (circleRef.current) { circleRef.current.setAttribute('cx', String(target.x)); circleRef.current.setAttribute('cy', String(target.y)); }
       return undefined;
     }
@@ -431,22 +456,22 @@ function RemoteWirePreview({ peer, computePath }) {
       const eased = 1 - (1 - progress) ** 3;
       const point = { x: from.x + (target.x - from.x) * eased, y: from.y + (target.y - from.y) * eased };
       displayedRef.current = point;
-      if (pathRef.current) pathRef.current.setAttribute('d', computePathRef.current(start.x, start.y, point.x, point.y));
+      if (pathRef.current) pathRef.current.setAttribute('d', computePathRef.current(start.x, start.y, point.x, point.y, abstract ? 'straight' : undefined));
       if (circleRef.current) { circleRef.current.setAttribute('cx', String(point.x)); circleRef.current.setAttribute('cy', String(point.y)); }
       if (progress < 1) frame = requestAnimationFrame(step);
       else displayedRef.current = target;
     };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [start?.x, start?.y, cursor?.x, cursor?.y, peer.updatedAt]);
-  return <g className="collaboration-wire-preview" style={{ '--collaborator-color': peer.color }}>
+  }, [start?.x, start?.y, cursor?.x, cursor?.y, peer.updatedAt, abstract]);
+  return <g className={`collaboration-wire-preview${abstract ? ' is-abstract' : ''}`} style={{ '--collaborator-color': peer.color }}>
     <path ref={pathRef} />
-    <circle ref={circleRef} r="4" />
+    <circle ref={circleRef} r={abstract ? 6 : 4} />
   </g>;
 }
 
 export function NodeCanvas({
-  isActive = true, projectName = '',
+  isActive = true, isStudioOpen = false, projectName = '',
   nodes: suppliedNodes = [], connections: suppliedConnections = [], graphId = '', projectId = '', focusRequest = null, followRequest = null, onFollowComplete, activePulseNodeIds = [], debugStep = null, simulationOverlay = null, onClearSimulationOverlay, onDebugAction, settings = {}, isLocked = false, canvasLocked = isLocked, canWriteGraphs = true, desktopMode = false, shortcutPlatform = 'windows', authToken = '', graphName = 'Untitled graph',
   tagGroups = [], notes = [], arrows = [], transientArrows = [], currentUser = null, projectOwnerId = '', noteEditLocks = {}, nodeMoveLocks = {}, collaborationOnline = false, collaborationReady = false, collaborationMotionSupported = false, collaborationClientId = '', onRequestNoteEditLock, onReleaseNoteEditLock, onRequestNodeMoveLock, onReleaseNodeMoveLock, onNotesChange, onArrowsChange, onCanvasArrowAction, onTagGroupsChange, onRequestCreateTagGroup, onRequestEditTagGroup, onRenameNode,
   graphVariables = [], validationWarningItems = [], ignoredWarningItems = [], onSetGraphWarningIgnored, eventTemplatePaths = [], functionGraphs = [], callableGraphs = functionGraphs, appEmojis = [], mediaAssets = [], onUploadMedia, onLoadMediaContent, nodeDefinitions = BuiltInNodeDefinitions, nodeDefinitionsReady = false, onNodesChange, onConnectionsChange, onOpenPalette, onViewportCenterChange, onSelectedNodeChange, onSelectedNodeCountChange, onOpenLibrary, onOpenVariables,
@@ -517,8 +542,8 @@ export function NodeCanvas({
     return positions;
   }, [nodes]);
   const nodeLayoutCacheKey = `${projectId}:${graphId}`;
-  const nodeWorldSizeCacheRef = useRef({ key: nodeLayoutCacheKey, sizes: new Map() });
-  if (nodeWorldSizeCacheRef.current.key !== nodeLayoutCacheKey) nodeWorldSizeCacheRef.current = { key: nodeLayoutCacheKey, sizes: new Map() };
+  const nodeWorldSizeCacheRef = useRef({ key: nodeLayoutCacheKey, sizes: new Map(), renderedSizes: new Map() });
+  if (nodeWorldSizeCacheRef.current.key !== nodeLayoutCacheKey) nodeWorldSizeCacheRef.current = { key: nodeLayoutCacheKey, sizes: new Map(), renderedSizes: new Map() };
   const nodeDefinitionInputsRef = useRef({ token: {}, entries: new Map() });
   const nodeDefinitionInputsToken = useMemo(() => {
     const previous = nodeDefinitionInputsRef.current;
@@ -530,9 +555,15 @@ export function NodeCanvas({
     const entries = new Map(nodes.map((node) => [node.id, { type: node.type, label: node.label, data: node.data }]));
     for (const [id, entry] of previous.entries) {
       const next = entries.get(id);
-      if (!next || next.type !== entry.type || next.label !== entry.label || !equalDefinitionValue(next.data, entry.data)) nodeWorldSizeCacheRef.current.sizes.delete(id);
+      if (!next || next.type !== entry.type || next.label !== entry.label || !equalDefinitionValue(next.data, entry.data)) {
+        nodeWorldSizeCacheRef.current.sizes.delete(id);
+        nodeWorldSizeCacheRef.current.renderedSizes.delete(id);
+      }
     }
-    for (const id of entries.keys()) if (!previous.entries.has(id)) nodeWorldSizeCacheRef.current.sizes.delete(id);
+    for (const id of entries.keys()) if (!previous.entries.has(id)) {
+      nodeWorldSizeCacheRef.current.sizes.delete(id);
+      nodeWorldSizeCacheRef.current.renderedSizes.delete(id);
+    }
     const token = {};
     nodeDefinitionInputsRef.current = { token, entries };
     return token;
@@ -578,7 +609,7 @@ export function NodeCanvas({
   }, [connections]);
   const shortcutModifier = shortcutPlatform === 'macos' ? '⌘' : 'Ctrl';
   const containerRef = useRef(null);
-  const canvasGeometryRef = useRef({ bounds: null, scale: 1, width: 0, height: 0, sidebar: null, dock: null, tools: null });
+  const canvasGeometryRef = useRef({ bounds: null, scale: 1, width: 0, height: 0, sidebar: null, dock: null, tools: null, breadcrumbs: null });
   const getCanvasDisplayScale = () => canvasGeometryRef.current.scale || 1;
   const visibleNodeIdsCacheRef = useRef(null);
   const visibleWireIdsCacheRef = useRef(null);
@@ -627,6 +658,15 @@ export function NodeCanvas({
   const [zoom, setZoom] = useState(1);
   const zoomRef = useRef(zoom);
   if (!wheelZoomActiveRef.current) zoomRef.current = zoom;
+  const semanticZoomLevelRef = useRef('full');
+  const semanticZoomLevel = getNextCanvasSemanticZoomLevel(
+    semanticZoomLevelRef.current,
+    zoomRef.current,
+    settings.nodeAbstraction === true
+  );
+  semanticZoomLevelRef.current = semanticZoomLevel;
+  const isCompactSemanticZoom = semanticZoomLevel !== 'full';
+  const isAbstractSemanticZoom = semanticZoomLevel === 'abstract';
   const [canvasFindOpen, setCanvasFindOpen] = useState(false);
   const [canvasFindQuery, setCanvasFindQuery] = useState('');
   const [canvasFindCaseSensitive, setCanvasFindCaseSensitive] = useState(false);
@@ -644,6 +684,7 @@ export function NodeCanvas({
   };
   const [selectedNodeId, setSelectedNodeId] = useState(null);
   const [selectedNodeIds, setSelectedNodeIds] = useState([]);
+  const [nodeEditorFocused, setNodeEditorFocused] = useState(false);
   const [hoveredCanvasNode, setHoveredCanvasNode] = useState(null);
   const overlappingCanvasNodeIdsRef = useRef(new Set());
   const onCanvasNodeHover = useCallback((nodeId, hovered, depth = 15) => {
@@ -659,10 +700,16 @@ export function NodeCanvas({
   const [deleteConfirmationArrowIds, setDeleteConfirmationArrowIds] = useState([]);
   const [selectionBox, setSelectionBox] = useState(null);
   const [draggingNode, setDraggingNode] = useState(null);
+  const [keyboardNudgePreview, setKeyboardNudgePreview] = useState(null);
   const [nodeMovePending, setNodeMovePending] = useState(false);
   const draggingNodeRef = useRef(draggingNode);
   draggingNodeRef.current = draggingNode;
   const pendingNodeMoveDragRef = useRef(null);
+  const keyboardNodeNudgeRef = useRef(null);
+  const finishKeyboardNudgeRef = useRef(null);
+  const minimapNudgeTimerRef = useRef(0);
+  const minimapNudgeHeldRef = useRef(false);
+  const [deferMinimapRedraw, setDeferMinimapRedraw] = useState(false);
   const finishPointerRef = useRef(null);
   const [draggingNote, setDraggingNote] = useState(null);
   const [draggingArrows, setDraggingArrows] = useState(null);
@@ -969,6 +1016,12 @@ export function NodeCanvas({
   const [wireLayoutRevision, refreshWireLayout] = useState(0);
   const [socketLayoutRevision, refreshSocketLayout] = useState(0);
   const [nodeBoundsRevision, refreshNodeBounds] = useState(0);
+  const [minimapOverride, setMinimapOverride] = useState(null);
+  const minimapEnabled = settings.showMinimap === true;
+  const defaultMinimapVisible = nodes.length >= LARGE_GRAPH_NODE_LIMIT;
+  const minimapVisible = minimapEnabled && (minimapOverride ?? defaultMinimapVisible);
+  const minimapShortcutStateRef = useRef({ enabled: minimapEnabled, defaultVisible: defaultMinimapVisible });
+  minimapShortcutStateRef.current = { enabled: minimapEnabled, defaultVisible: defaultMinimapVisible };
   const [connectingWire, setConnectingWire] = useState(null);
   const [pendingPinDragNodeId, setPendingPinDragNodeId] = useState(null);
   const [autoRevealInputNodeIds, setAutoRevealInputNodeIds] = useState(EMPTY_PIN_SET);
@@ -1207,6 +1260,7 @@ export function NodeCanvas({
   };
   const spaceDownRef = useRef(false);
   const altDownRef = useRef(false);
+  const shiftDownRef = useRef(false);
   const wireCutDragRef = useRef(null);
   const suppressWireClickUntilRef = useRef(0);
   const cancelConnectingWire = useCallback(({ restoreOriginal = true } = {}) => {
@@ -1229,6 +1283,19 @@ export function NodeCanvas({
       .filter((id) => id && !nodes.some((node) => node.id === id));
     if (missingNodeIds.length) cancelConnectingWire({ restoreOriginal: false });
   }, [cancelConnectingWire, nodes]);
+  useEffect(() => {
+    if (!isAbstractSemanticZoom) return;
+    if (wirePendingClickRef.current) {
+      window.clearTimeout(wirePendingClickRef.current.timer);
+      wirePendingClickRef.current = null;
+    }
+    wireCutDragRef.current = null;
+    pendingPinDragRef.current = null;
+    pinDoubleClickRef.current = null;
+    setPendingPinDragNodeId(null);
+    setHoveredWireId(null);
+    if (connectingWireRef.current) cancelConnectingWire({ restoreOriginal: true });
+  }, [cancelConnectingWire, isAbstractSemanticZoom]);
   const snapToGrid = settings.snapToGrid ?? true;
   const wireStyle = settings.wireStyle || 'bezier';
   const automaticWireIndexThreshold = canvasQualityMode === 'fast'
@@ -1291,6 +1358,10 @@ export function NodeCanvas({
       setZoom(valid ? clamp(saved.zoom, 0.25, 2.5) : 1);
     } catch { setPan({ x: 22, y: 18 }); setZoom(1); }
   }, [viewportGraphKey]);
+  useEffect(() => setMinimapOverride(null), [graphId]);
+  useEffect(() => {
+    if (!minimapEnabled) setMinimapOverride(null);
+  }, [minimapEnabled]);
 
   useEffect(() => {
     if (!viewportGraphKeyRef.current) return;
@@ -1323,17 +1394,28 @@ export function NodeCanvas({
   useEffect(() => {
     if (!isActive) return undefined;
     const onKeyDown = (event) => {
-      if (event.key === 'Shift') setShiftHeld(true);
+      if (event.key === 'Shift') {
+        shiftDownRef.current = true;
+        setShiftHeld(true);
+      }
       if (isAltModifierKey(event)) {
         altDownRef.current = true;
         setAltHeld(true);
       }
       const shortcutBlocked = isTextTarget(event.target) || (event.target instanceof HTMLElement && Boolean(event.target.closest('[role="dialog"]')));
+      if (event.code === 'Space' && event.shiftKey && !event.repeat && !shortcutBlocked && minimapShortcutStateRef.current.enabled) {
+        event.preventDefault();
+        setMinimapOverride((current) => !(current ?? minimapShortcutStateRef.current.defaultVisible));
+        return;
+      }
       if (event.code === 'Space' && !event.repeat && !shortcutBlocked) spaceDownRef.current = true;
     };
     const onKeyUp = (event) => {
       if (event.code === 'Space') spaceDownRef.current = false;
-      if (event.key === 'Shift') setShiftHeld(false);
+      if (event.key === 'Shift') {
+        shiftDownRef.current = false;
+        setShiftHeld(false);
+      }
       if (isAltModifierKey(event)) {
         altDownRef.current = false;
         setAltHeld(false);
@@ -1342,6 +1424,7 @@ export function NodeCanvas({
     const resetModifiers = () => {
       spaceDownRef.current = false;
       altDownRef.current = false;
+      shiftDownRef.current = false;
       setAltHeld(false);
       setShiftHeld(false);
     };
@@ -1356,12 +1439,189 @@ export function NodeCanvas({
     };
   }, [isActive]);
 
+  const isNodeBeingMovedByOther = useCallback((nodeId) => {
+    const lock = nodeMoveLocks[nodeId];
+    return Boolean(collaborationOnline && lock && (lock.userId !== currentUser?.id || lock.clientId !== collaborationClientId));
+  }, [nodeMoveLocks, collaborationOnline, currentUser?.id, collaborationClientId]);
+
   useEffect(() => {
     if (!isActive) return undefined;
+    const holdMinimapForNudge = () => {
+      window.clearTimeout(minimapNudgeTimerRef.current);
+      if (minimapNudgeHeldRef.current) return;
+      minimapNudgeHeldRef.current = true;
+      setDeferMinimapRedraw(true);
+    };
+    const releaseMinimapAfterNudge = (delay = KEYBOARD_NUDGE_MINIMAP_DELAY_MS) => {
+      window.clearTimeout(minimapNudgeTimerRef.current);
+      if (!minimapNudgeHeldRef.current) return;
+      if (delay <= 0) {
+        minimapNudgeHeldRef.current = false;
+        setDeferMinimapRedraw(false);
+        return;
+      }
+      minimapNudgeTimerRef.current = window.setTimeout(() => {
+        minimapNudgeHeldRef.current = false;
+        setDeferMinimapRedraw(false);
+      }, delay);
+    };
+    const finishKeyboardNudge = (nudge, cancel = false) => {
+      if (!nudge || nudge.finished) return;
+      nudge.keys.clear();
+      if (nudge.pending) {
+        nudge.released = true;
+        nudge.cancelled ||= cancel;
+        return;
+      }
+      nudge.finished = true;
+      window.clearInterval(nudge.renewTimer);
+      if (nudge.published && !cancel) {
+        const currentNodes = [...nodeByIdRef.current.values()];
+        onNodesChange?.(currentNodes.map((node) => {
+          const position = nudge.positions.get(node.id);
+          return position ? { ...node, ...position } : node;
+        }));
+        const positions = nudge.nodeIds.map((id) => ({ id, ...nudge.positions.get(id) })).filter(({ x, y }) => Number.isFinite(x) && Number.isFinite(y));
+        onNodeMoveCommit?.(positions);
+        onCollaborationAction?.({
+          kind: 'selection',
+          selectedNodeIds: nudge.nodeIds,
+          nodePositions: collaborationMotionSupported ? positions : undefined
+        }, true);
+      }
+      if (nudge.published) setKeyboardNudgePreview(null);
+      if (nudge.moved) releaseMinimapAfterNudge(cancel ? 0 : KEYBOARD_NUDGE_MINIMAP_DELAY_MS);
+      if (nudge.historyStarted) onHistoryGroupEnd?.();
+      if (nudge.lockGranted) onReleaseNodeMoveLock?.(nudge.nodeIds, graphId, projectId);
+      if (keyboardNodeNudgeRef.current === nudge) keyboardNodeNudgeRef.current = null;
+    };
+    finishKeyboardNudgeRef.current = finishKeyboardNudge;
+    const publishKeyboardNudge = (nudge) => {
+      if (nudge.pending || !nudge.lockGranted || !nudge.moved || nudge.cancelled) return;
+      if (!nudge.historyStarted) {
+        onHistoryGroupStart?.();
+        nudge.historyStarted = true;
+      }
+      holdMinimapForNudge();
+      setKeyboardNudgePreview(new Map(nudge.positions));
+      nudge.published = true;
+    };
+    const loseKeyboardNudge = (nudge, message) => {
+      if (nudge.finished) return;
+      finishKeyboardNudge(nudge, true);
+      arcEvents.emit('toast:notify', { title: 'Node movement stopped', message, type: 'warning' });
+    };
     const onKeyDown = (event) => {
       if (typeof event.key !== 'string') return;
       if (canvasFindOpen && event.key === 'Escape') return;
       const shortcutBlocked = isTextTarget(event.target) || (event.target instanceof HTMLElement && Boolean(event.target.closest('[role="dialog"]')));
+      const target = event.target instanceof Element ? event.target : null;
+      const controlFocused = Boolean(target?.closest('button, input, textarea, select, [contenteditable="true"], [role="slider"], [role="spinbutton"], .arc-dropdown'));
+      const arrowDirections = {
+        ArrowLeft: { axis: 'x', direction: -1 },
+        ArrowRight: { axis: 'x', direction: 1 },
+        ArrowUp: { axis: 'y', direction: -1 },
+        ArrowDown: { axis: 'y', direction: 1 }
+      };
+      const arrow = arrowDirections[event.key];
+      if (arrow && !shortcutBlocked && !controlFocused && !event.metaKey && !event.ctrlKey && !event.altKey
+        && !isLocked && !canvasLocked && canWriteGraphs && !isStudioOpen && !contextMenu && !graphChatComposerOpen
+        && !connectingWire && !drawingArrow && !nodeMovePending) {
+        const selectedIds = [...new Set(selectedNodeIds.length ? selectedNodeIds : selectedNodeId ? [selectedNodeId] : [])]
+          .filter((id) => nodeByIdRef.current.has(id));
+        if (!selectedIds.length) return;
+        if (selectedIds.some(isNodeBeingMovedByOther)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        let nudge = keyboardNodeNudgeRef.current;
+        let previousNudgePositions = null;
+        if (nudge && (nudge.nodeIds.length !== selectedIds.length || nudge.nodeIds.some((id) => !selectedIds.includes(id)))) {
+          previousNudgePositions = nudge.positions;
+          finishKeyboardNudge(nudge);
+          nudge = null;
+        }
+        if (!nudge) {
+          const positions = new Map(selectedIds.map((id) => {
+            const node = nodeByIdRef.current.get(id);
+            return [id, previousNudgePositions?.get(id) || { x: node.x, y: node.y }];
+          }));
+          const primaryId = selectedNodeId && positions.has(selectedNodeId) ? selectedNodeId : selectedIds[0];
+          nudge = {
+            nodeIds: selectedIds,
+            primaryId,
+            positions,
+            keys: new Map(),
+            pending: false,
+            lockGranted: !collaborationOnline,
+            released: false,
+            moved: false,
+            published: false,
+            historyStarted: false,
+            finished: false,
+            cancelled: false,
+            renewTimer: 0
+          };
+          keyboardNodeNudgeRef.current = nudge;
+          if (collaborationOnline) {
+            if (!collaborationReady || typeof onRequestNodeMoveLock !== 'function') {
+              keyboardNodeNudgeRef.current = null;
+              arcEvents.emit('toast:notify', { title: 'Node movement unavailable', message: 'Reconnect to the shared graph before moving nodes.', type: 'warning' });
+              return;
+            }
+            nudge.pending = true;
+            let lockRequest;
+            try {
+              lockRequest = onRequestNodeMoveLock(selectedIds);
+            } catch (error) {
+              nudge.pending = false;
+              keyboardNodeNudgeRef.current = null;
+              arcEvents.emit('toast:notify', { title: 'Node movement unavailable', message: error?.message || 'Could not reserve these nodes for movement.', type: 'warning' });
+              return;
+            }
+            Promise.resolve(lockRequest).then((result) => {
+              nudge.pending = false;
+              if (result !== true && result?.granted !== true) {
+                nudge.finished = true;
+                if (keyboardNodeNudgeRef.current === nudge) keyboardNodeNudgeRef.current = null;
+                if (!nudge.cancelled) arcEvents.emit('toast:notify', { title: 'Node movement unavailable', message: result?.message || 'The shared workspace did not grant these node reservations.', type: 'warning' });
+                return;
+              }
+              nudge.lockGranted = true;
+              nudge.renewTimer = window.setInterval(() => {
+                Promise.resolve(onRequestNodeMoveLock?.(selectedIds)).then((renewal) => {
+                  if (renewal === true || renewal?.granted === true) return;
+                  loseKeyboardNudge(nudge, renewal?.message || 'The shared workspace ended the node reservation.');
+                }).catch((error) => loseKeyboardNudge(nudge, error?.message || 'Could not renew the node reservation.'));
+              }, 5000);
+              publishKeyboardNudge(nudge);
+              if (nudge.released) finishKeyboardNudge(nudge);
+            }).catch((error) => {
+              nudge.pending = false;
+              nudge.finished = true;
+              if (keyboardNodeNudgeRef.current === nudge) keyboardNodeNudgeRef.current = null;
+              if (!nudge.cancelled) arcEvents.emit('toast:notify', { title: 'Node movement unavailable', message: error?.message || 'Could not reserve these nodes for movement.', type: 'warning' });
+            });
+          }
+        }
+        nudge.released = false;
+        if (!nudge.keys.has(event.key)) nudge.keys.set(event.key, performance.now());
+        const primary = nudge.positions.get(nudge.primaryId);
+        if (!primary) return;
+        const heldLongEnough = event.repeat && performance.now() - nudge.keys.get(event.key) >= 400;
+        const shouldSnap = shouldSnapCanvasPosition(snapToGrid, event.shiftKey);
+        const step = shouldSnap ? (heldLongEnough ? 2 : 1) : heldLongEnough ? 10 : 5;
+        const gridSize = getCanvasGridPatternSize(viewportRef.current.zoom, GRID_SIZE);
+        const delta = getCanvasNodeNudgeDelta(primary[arrow.axis], arrow.direction, shouldSnap, gridSize, step);
+        if (!delta) return;
+        for (const id of nudge.nodeIds) {
+          const position = nudge.positions.get(id);
+          if (!position) continue;
+          nudge.positions.set(id, { ...position, [arrow.axis]: position[arrow.axis] + delta });
+        }
+        nudge.moved = true;
+        publishKeyboardNudge(nudge);
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'a' && !shortcutBlocked) {
         event.preventDefault();
         event.stopPropagation();
@@ -1460,11 +1720,35 @@ export function NodeCanvas({
         setDraggingArrows(null);
       }
     };
+    const onKeyUp = (event) => {
+      const nudge = keyboardNodeNudgeRef.current;
+      if (!nudge || !nudge.keys.delete(event.key)) return;
+      if (!nudge.keys.size) finishKeyboardNudge(nudge);
+    };
+    const onWindowBlur = () => {
+      const nudge = keyboardNodeNudgeRef.current;
+      if (nudge) finishKeyboardNudge(nudge);
+    };
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
     };
-  }, [isActive, selectedNodeId, selectedNodeIds, selectedNoteIds, selectedArrowIds, canvasArrows, connectingWire, drawingArrow, isLocked, canvasLocked, nodes, connections, onOpenPalette, cancelConnectingWire, pan, zoom, notes, contextMenu, onRequestCreateTagGroup, currentUser, onNotesChange, onCollaborationAction, graphChatEnabled, collaborationReady, graphId, graphChatComposerOpen, canvasFindOpen, settings.shortcuts?.addNote]);
+  }, [isActive, selectedNodeId, selectedNodeIds, selectedNoteIds, selectedArrowIds, canvasArrows, connectingWire, drawingArrow, isLocked, isAbstractSemanticZoom, canvasLocked, canWriteGraphs, isStudioOpen, nodeMovePending, collaborationOnline, collaborationReady, onRequestNodeMoveLock, onReleaseNodeMoveLock, onHistoryGroupStart, onHistoryGroupEnd, onNodesChange, onNodeMoveCommit, onCollaborationAction, collaborationMotionSupported, graphId, projectId, snapToGrid, isNodeBeingMovedByOther, contextMenu, graphChatComposerOpen, canvasFindOpen, nodes, connections, onOpenPalette, cancelConnectingWire, pan, zoom, notes, onRequestCreateTagGroup, currentUser, onNotesChange, graphChatEnabled, settings.shortcuts?.addNote]);
+
+  useEffect(() => {
+    if (isActive) return;
+    const nudge = keyboardNodeNudgeRef.current;
+    if (nudge) finishKeyboardNudgeRef.current?.(nudge);
+  }, [isActive]);
+  useEffect(() => () => {
+    const nudge = keyboardNodeNudgeRef.current;
+    if (nudge) finishKeyboardNudgeRef.current?.(nudge);
+    window.clearTimeout(minimapNudgeTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (!contextMenu) return undefined;
@@ -1946,8 +2230,9 @@ export function NodeCanvas({
       const card = [...container.querySelectorAll('[data-node-card-id]')].find((item) => item.dataset.nodeCardId === node.id);
       const cardBounds = card?.getBoundingClientRect();
       const cachedSize = nodeWorldSizeCacheRef.current.sizes.get(node.id);
-      const width = cardBounds?.width ? cardBounds.width / displayScale / zoom : cachedSize?.width || NODE_WIDTH;
-      const height = cardBounds?.height ? cardBounds.height / displayScale / zoom : cachedSize?.height || estimateNodeCardHeight(node, getNodeDefinition(node));
+      const useMeasuredCard = cardBounds?.width && !card?.classList.contains('canvas-node-abstract');
+      const width = useMeasuredCard ? cardBounds.width / displayScale / zoom : cachedSize?.width || NODE_WIDTH;
+      const height = useMeasuredCard ? cardBounds.height / displayScale / zoom : cachedSize?.height || estimateNodeCardHeight(node, getNodeDefinition(node));
       const viewportWidth = bounds.width / displayScale;
       const viewportHeight = bounds.height / displayScale;
       setPan({
@@ -1989,6 +2274,7 @@ export function NodeCanvas({
       const sidebar = container.parentElement?.querySelector('.project-sidebar, .graph-library-panel, .plugin-store-sidebar, .bot-settings-sidebar, .graph-variables-sidebar');
       const dock = document.querySelector('.control-dock');
       const tools = container.querySelector('.canvas-tools');
+      const breadcrumbs = container.querySelector('.canvas-breadcrumbs');
       canvasGeometryRef.current = {
         bounds: { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom, width: bounds.width, height: bounds.height },
         scale: measureCanvasDisplayScale(container),
@@ -1996,7 +2282,8 @@ export function NodeCanvas({
         height: container.clientHeight,
         sidebar: sidebar?.getBoundingClientRect() || null,
         dock: dock?.getBoundingClientRect() || null,
-        tools: tools?.getBoundingClientRect() || null
+        tools: tools?.getBoundingClientRect() || null,
+        breadcrumbs: breadcrumbs?.getBoundingClientRect() || null
       };
       refreshWireLayout((revision) => revision + 1);
     };
@@ -2011,6 +2298,8 @@ export function NodeCanvas({
     if (sidebar) observer?.observe(sidebar);
     const tools = container.querySelector('.canvas-tools');
     if (tools) observer?.observe(tools);
+    const breadcrumbs = container.querySelector('.canvas-breadcrumbs');
+    if (breadcrumbs) observer?.observe(breadcrumbs);
     window.addEventListener('resize', refreshCanvasGeometry);
     return () => {
       observer?.disconnect();
@@ -2027,6 +2316,7 @@ export function NodeCanvas({
     const sidebar = container.parentElement?.querySelector('.project-sidebar, .graph-library-panel, .plugin-store-sidebar, .bot-settings-sidebar, .graph-variables-sidebar');
     const dock = document.querySelector('.control-dock');
     const tools = container.querySelector('.canvas-tools');
+    const breadcrumbs = container.querySelector('.canvas-breadcrumbs');
     canvasGeometryRef.current = {
       bounds: { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom, width: bounds.width, height: bounds.height },
       scale: measureCanvasDisplayScale(container),
@@ -2034,7 +2324,8 @@ export function NodeCanvas({
       height: container.clientHeight,
       sidebar: sidebar?.getBoundingClientRect() || null,
       dock: dock?.getBoundingClientRect() || null,
-      tools: tools?.getBoundingClientRect() || null
+      tools: tools?.getBoundingClientRect() || null,
+      breadcrumbs: breadcrumbs?.getBoundingClientRect() || null
     };
     refreshWireLayout((revision) => revision + 1);
   }, [isActive]);
@@ -2188,20 +2479,28 @@ export function NodeCanvas({
   }, [graphId, nodes, remoteActions]);
 
   const localNodePositionById = useMemo(() => {
-    if (!draggingNode?.historyStarted && !draggingNode?.deltaX && !draggingNode?.deltaY) return null;
-    const ids = new Set(draggingNode.nodeIds || [draggingNode.id]);
-    const initialPositions = draggingNode.initialPositions || {};
+    const hasPointerDrag = Boolean(draggingNode?.historyStarted || draggingNode?.deltaX || draggingNode?.deltaY);
+    if (!hasPointerDrag && !keyboardNudgePreview) return null;
     const positions = new Map();
-    for (const node of nodes) {
-      if (!ids.has(node.id)) continue;
-      const initial = initialPositions[node.id] || node;
-      positions.set(node.id, {
-        x: Math.round(initial.x + (draggingNode.deltaX || 0)),
-        y: Math.round(initial.y + (draggingNode.deltaY || 0))
-      });
+    if (hasPointerDrag) {
+      const ids = new Set(draggingNode.nodeIds || [draggingNode.id]);
+      const initialPositions = draggingNode.initialPositions || {};
+      for (const node of nodes) {
+        if (!ids.has(node.id)) continue;
+        const initial = initialPositions[node.id] || node;
+        positions.set(node.id, {
+          x: Math.round(initial.x + (draggingNode.deltaX || 0)),
+          y: Math.round(initial.y + (draggingNode.deltaY || 0))
+        });
+      }
     }
+    if (keyboardNudgePreview) for (const [id, position] of keyboardNudgePreview) positions.set(id, position);
     return positions;
-  }, [draggingNode, nodes]);
+  }, [draggingNode, keyboardNudgePreview, nodes]);
+
+  const abstractNodeScalesById = useMemo(() => getCanvasAbstractNodeScales(nodes, (nodeId) => (
+    remoteNodePositionById.get(nodeId) || nodePositionById.get(nodeId)
+  )), [nodes, nodePositionById, remoteNodePositionById]);
 
   const getSocketPosition = useCallback((nodeId, pinId, direction) => {
     const cachedPosition = socketPositionCacheRef.current.positions.get(`${nodeId}\u0000${pinId}\u0000${direction}`);
@@ -2259,7 +2558,7 @@ export function NodeCanvas({
   }, [isCompatiblePin, pinFromRow]);
 
   function deleteNode(nodeId) {
-    if (isNodeBeingMovedByOther(nodeId)) return;
+    if (isAbstractSemanticZoom || isNodeBeingMovedByOther(nodeId)) return;
     const activeWire = connectingWireRef.current;
     if (activeWire?.nodeId === nodeId || activeWire?.originalConnection?.sourceNodeId === nodeId || activeWire?.originalConnection?.targetNodeId === nodeId) {
       cancelConnectingWire({ restoreOriginal: false });
@@ -2278,7 +2577,7 @@ export function NodeCanvas({
   }
 
   function deleteSelectedItems(nodeIds = selectedNodeIds, noteIds = selectedNoteIds, confirmed = false, arrowIds = selectedArrowIds) {
-    const uniqueNodeIds = [...new Set(nodeIds)].filter((id) => !isNodeBeingMovedByOther(id));
+    const uniqueNodeIds = isAbstractSemanticZoom ? [] : [...new Set(nodeIds)].filter((id) => !isNodeBeingMovedByOther(id));
     const selectedNodeIdSet = new Set(uniqueNodeIds);
     const connectedWireCount = connections.filter((connection) => selectedNodeIdSet.has(connection.sourceNodeId) || selectedNodeIdSet.has(connection.targetNodeId)).length;
     const removableNoteIds = [...new Set(noteIds)].filter((id) => {
@@ -2333,6 +2632,7 @@ export function NodeCanvas({
   }
 
   function disconnectSelectedNodeWires() {
+    if (isAbstractSemanticZoom) return;
     const selectedIds = new Set(selectedNodeIds);
     const nextConnections = connections.filter((connection) => !selectedIds.has(connection.sourceNodeId) && !selectedIds.has(connection.targetNodeId));
     if (nextConnections.length === connections.length) return;
@@ -2474,7 +2774,7 @@ export function NodeCanvas({
   }
 
   function pasteNodes(source = clipboardRef.current, requestedWorldOrigin = null) {
-    if (!source) return;
+    if (isAbstractSemanticZoom || !source) return;
     const fragment = Array.isArray(source.nodes) ? source : { nodes: [source], connections: [] };
     const bounds = canvasGeometryRef.current.bounds;
     const pointer = pointerPositionRef.current;
@@ -2509,6 +2809,7 @@ export function NodeCanvas({
   }
 
   function startDragClone(drag) {
+    if (isAbstractSemanticZoom) return false;
     const ids = new Set(drag.nodeIds || [drag.id]);
     const selected = nodes.filter((node) => ids.has(node.id));
     if (!selected.length) return false;
@@ -2568,7 +2869,7 @@ export function NodeCanvas({
   }
 
   function duplicateNode(nodeId) {
-    if (isNodeBeingMovedByOther(nodeId)) return;
+    if (isAbstractSemanticZoom || isNodeBeingMovedByOther(nodeId)) return;
     const source = nodes.find((node) => node.id === nodeId);
     if (!source) return;
     copyNodes([nodeId]);
@@ -2743,25 +3044,29 @@ export function NodeCanvas({
     const currentViewport = viewportRef.current;
     return nodes.filter((node) => {
       if (isNodeBeingMovedByOther(node.id)) return false;
-      const size = nodeWorldSizeCacheRef.current.sizes.get(node.id);
-      const width = size?.width || NODE_WIDTH;
-      const height = size?.height || estimateNodeCardHeight(node, getNodeDefinition(node));
-      const left = bounds.left + (currentViewport.pan.x + node.x * currentViewport.zoom) * displayScale;
-      const top = bounds.top + (currentViewport.pan.y + node.y * currentViewport.zoom) * displayScale;
-      const right = left + width * currentViewport.zoom * displayScale;
-      const bottom = top + height * currentViewport.zoom * displayScale;
-      return right >= screenRect.left && left <= screenRect.right && bottom >= screenRect.top && top <= screenRect.bottom;
+      const position = localNodePositionById?.get(node.id) || remoteNodePositionById.get(node.id) || node;
+      const fullNodeSize = nodeWorldSizeCacheRef.current.sizes.get(node.id) || {
+        width: NODE_WIDTH,
+        height: estimateNodeCardHeight(node, getNodeDefinition(node))
+      };
+      const nodeBounds = getCanvasMarqueeNodeBounds(position, fullNodeSize, currentViewport, bounds, displayScale);
+      return nodeBounds && nodeBounds.right >= screenRect.left && nodeBounds.left <= screenRect.right
+        && nodeBounds.bottom >= screenRect.top && nodeBounds.top <= screenRect.bottom;
     }).map((node) => node.id);
   };
 
   const movePointer = (event) => {
     pointerPositionRef.current = { x: event.clientX, y: event.clientY };
+    if (typeof event.shiftKey === 'boolean' && event.shiftKey !== shiftDownRef.current) {
+      shiftDownRef.current = event.shiftKey;
+      setShiftHeld(event.shiftKey);
+    }
     if (typeof event.altKey === 'boolean' && event.altKey !== altDownRef.current) {
       altDownRef.current = event.altKey;
       setAltHeld(event.altKey);
     }
     if (draggingNode?.released) return;
-    if (wireCutDragRef.current?.active) {
+    if (!isAbstractSemanticZoom && wireCutDragRef.current?.active) {
       const drag = wireCutDragRef.current;
       const dx = event.clientX - drag.lastX;
       const dy = event.clientY - drag.lastY;
@@ -2811,8 +3116,9 @@ export function NodeCanvas({
           const displayScale = getCanvasDisplayScale(containerRef.current);
           const rawX = node.x + (event.clientX - touchNodeGesture.x) / displayScale / zoom;
           const rawY = node.y + (event.clientY - touchNodeGesture.y) / displayScale / zoom;
-          const nextX = snapToGrid ? Math.round(rawX / GRID_SIZE) * GRID_SIZE : rawX;
-          const nextY = snapToGrid ? Math.round(rawY / GRID_SIZE) * GRID_SIZE : rawY;
+          const shouldSnap = shouldSnapCanvasPosition(snapToGrid, event.shiftKey || shiftDownRef.current);
+          const nextX = shouldSnap ? snapCanvasPositionToGrid(rawX, viewportRef.current.zoom, GRID_SIZE) : rawX;
+          const nextY = shouldSnap ? snapCanvasPositionToGrid(rawY, viewportRef.current.zoom, GRID_SIZE) : rawY;
           const nextDrag = { ...drag, historyStarted: true, deltaX: nextX - drag.initialX, deltaY: nextY - drag.initialY };
           draggingNodeRef.current = nextDrag;
           setDraggingNode(nextDrag);
@@ -2822,8 +3128,9 @@ export function NodeCanvas({
       const displayScale = getCanvasDisplayScale(containerRef.current);
       const deltaX = (event.clientX - touchNodeGesture.x) / displayScale / zoom;
       const deltaY = (event.clientY - touchNodeGesture.y) / displayScale / zoom;
-      const nextX = snapToGrid ? Math.round((node.x + deltaX) / GRID_SIZE) * GRID_SIZE : node.x + deltaX;
-      const nextY = snapToGrid ? Math.round((node.y + deltaY) / GRID_SIZE) * GRID_SIZE : node.y + deltaY;
+      const shouldSnap = shouldSnapCanvasPosition(snapToGrid, event.shiftKey || shiftDownRef.current);
+      const nextX = shouldSnap ? snapCanvasPositionToGrid(node.x + deltaX, viewportRef.current.zoom, GRID_SIZE) : node.x + deltaX;
+      const nextY = shouldSnap ? snapCanvasPositionToGrid(node.y + deltaY, viewportRef.current.zoom, GRID_SIZE) : node.y + deltaY;
       setDraggingNode((current) => current ? { ...current, deltaX: nextX - current.initialX, deltaY: nextY - current.initialY } : current);
       return;
     }
@@ -2880,7 +3187,11 @@ export function NodeCanvas({
         const deltaY = ((event.clientY - draggingNode.startY) / displayScale - (currentPan.y - draggingNode.startPan.y)) / zoom;
         let x = draggingNode.initialX + deltaX;
         let y = draggingNode.initialY + deltaY;
-        if (snapToGrid) { x = Math.round(x / GRID_SIZE) * GRID_SIZE; y = Math.round(y / GRID_SIZE) * GRID_SIZE; }
+        const shouldSnap = shouldSnapCanvasPosition(snapToGrid, event.shiftKey || shiftDownRef.current);
+        if (shouldSnap) {
+          x = snapCanvasPositionToGrid(x, viewportRef.current.zoom, GRID_SIZE);
+          y = snapCanvasPositionToGrid(y, viewportRef.current.zoom, GRID_SIZE);
+        }
         const groupDeltaX = x - draggingNode.initialX;
         const groupDeltaY = y - draggingNode.initialY;
         const ids = draggingNode.nodeIds || [draggingNode.id];
@@ -2891,17 +3202,29 @@ export function NodeCanvas({
           const initial = initialPositions[id] || nodes.find((node) => node.id === id) || { x: 0, y: 0 };
           return { id, x: Math.round(initial.x + groupDeltaX), y: Math.round(initial.y + groupDeltaY) };
         }) : undefined;
-        if (movementStarted && !cloneRequested) onCollaborationAction?.({ kind: 'node-drag', cursor, nodeIds: ids, nodePositions });
+        if (movementStarted && !cloneRequested) onCollaborationAction?.({
+          kind: 'node-drag',
+          cursor,
+          nodeIds: ids,
+          nodePositions
+        });
       }
       else if (draggingNote) {
         const deltaX = Math.round((event.clientX - draggingNote.startX) / displayScale / zoom);
         const deltaY = Math.round((event.clientY - draggingNote.startY) / displayScale / zoom);
         const ids = draggingNote.noteIds || [draggingNote.id];
-        const notePositions = collaborationMotionSupported && (draggingNote.historyStarted || Math.hypot(deltaX, deltaY) >= 2) ? ids.map((id) => {
+        const movementStarted = draggingNote.historyStarted || Math.hypot(deltaX, deltaY) >= 2;
+        const notePositions = collaborationMotionSupported && movementStarted ? ids.map((id) => {
           const initial = draggingNote.initialPositions[id] || notes.find((note) => note.id === id) || { x: 0, y: 0 };
           return { id, x: initial.x + deltaX, y: initial.y + deltaY };
         }) : undefined;
-        onCollaborationAction?.({ kind: 'note-drag', cursor, noteId: draggingNote.id, noteIds: ids, notePositions });
+        onCollaborationAction?.({
+          kind: 'note-drag',
+          cursor,
+          noteId: draggingNote.id,
+          noteIds: ids,
+          notePositions
+        });
       }
       else if (selectionStartRef.current) {
         const start = selectionStartRef.current;
@@ -2978,9 +3301,10 @@ export function NodeCanvas({
       const activeDrag = draggingNodeRef.current?.id === draggingNode.id ? draggingNodeRef.current : draggingNode;
       let x = activeDrag.initialX + deltaX / zoom;
       let y = activeDrag.initialY + deltaY / zoom;
-      if (snapToGrid) {
-        x = Math.round(x / GRID_SIZE) * GRID_SIZE;
-        y = Math.round(y / GRID_SIZE) * GRID_SIZE;
+      const shouldSnap = shouldSnapCanvasPosition(snapToGrid, event.shiftKey || shiftDownRef.current);
+      if (shouldSnap) {
+        x = snapCanvasPositionToGrid(x, viewportRef.current.zoom, GRID_SIZE);
+        y = snapCanvasPositionToGrid(y, viewportRef.current.zoom, GRID_SIZE);
       }
       const groupDeltaX = x - activeDrag.initialX;
       const groupDeltaY = y - activeDrag.initialY;
@@ -3094,8 +3418,9 @@ export function NodeCanvas({
           if (activeDrag?.historyStarted && !activeDrag.released) {
             const deltaX = ((pointer.x - activeDrag.startX) / displayScale - (nextPan.x - activeDrag.startPan.x)) / zoom;
             const deltaY = ((pointer.y - activeDrag.startY) / displayScale - (nextPan.y - activeDrag.startPan.y)) / zoom;
-            const x = snapToGrid ? Math.round((activeDrag.initialX + deltaX) / GRID_SIZE) * GRID_SIZE : activeDrag.initialX + deltaX;
-            const y = snapToGrid ? Math.round((activeDrag.initialY + deltaY) / GRID_SIZE) * GRID_SIZE : activeDrag.initialY + deltaY;
+            const shouldSnap = shouldSnapCanvasPosition(snapToGrid, shiftDownRef.current);
+            const x = shouldSnap ? snapCanvasPositionToGrid(activeDrag.initialX + deltaX, viewportRef.current.zoom, GRID_SIZE) : activeDrag.initialX + deltaX;
+            const y = shouldSnap ? snapCanvasPositionToGrid(activeDrag.initialY + deltaY, viewportRef.current.zoom, GRID_SIZE) : activeDrag.initialY + deltaY;
             setDraggingNode((current) => current ? { ...current, historyStarted: true, deltaX: x - current.initialX, deltaY: y - current.initialY } : current);
           }
           if (selectionStartRef.current) {
@@ -3147,7 +3472,7 @@ export function NodeCanvas({
   }, []);
 
   const connectPins = (start, end, replacedConnectionId = null) => {
-    if (!isCompatiblePin(start, end)) return;
+    if (isAbstractSemanticZoom || !isCompatiblePin(start, end)) return;
     const source = start.direction === 'output' ? start : end;
     const target = start.direction === 'input' ? start : end;
     const allowsExecFanIn = target.pinType === 'exec';
@@ -3254,7 +3579,10 @@ export function NodeCanvas({
     } : null;
     let finalNodeX = finishedDraggingNode ? finishedDraggingNode.initialX + finalNodeDelta.x : 0;
     let finalNodeY = finishedDraggingNode ? finishedDraggingNode.initialY + finalNodeDelta.y : 0;
-    if (finishedDraggingNode && snapToGrid) { finalNodeX = Math.round(finalNodeX / GRID_SIZE) * GRID_SIZE; finalNodeY = Math.round(finalNodeY / GRID_SIZE) * GRID_SIZE; }
+    if (finishedDraggingNode && shouldSnapCanvasPosition(snapToGrid, event.shiftKey || shiftDownRef.current)) {
+      finalNodeX = snapCanvasPositionToGrid(finalNodeX, viewportRef.current.zoom, GRID_SIZE);
+      finalNodeY = snapCanvasPositionToGrid(finalNodeY, viewportRef.current.zoom, GRID_SIZE);
+    }
     const finalNodeMoveX = finishedDraggingNode ? finalNodeX - finishedDraggingNode.initialX : 0;
     const finalNodeMoveY = finishedDraggingNode ? finalNodeY - finishedDraggingNode.initialY : 0;
     const nodeMoveAuthorized = !finishedDraggingNode?.lockRequest || finishedDraggingNode.lockRequest.granted;
@@ -3298,7 +3626,8 @@ export function NodeCanvas({
       const isInsideGroup = (nodeId, group) => {
         const node = finalNodes.get(nodeId);
         if (!node || !group) return false;
-        const rect = cards.get(nodeId)?.getBoundingClientRect();
+        const card = cards.get(nodeId);
+        const rect = card?.classList.contains('canvas-node-abstract') ? null : card?.getBoundingClientRect();
         const cachedSize = nodeWorldSizeCacheRef.current.sizes.get(nodeId);
         const width = rect?.width && scale ? rect.width / scale : cachedSize?.width || NODE_WIDTH;
         const height = rect?.height && scale ? rect.height / scale : cachedSize?.height || estimateNodeCardHeight(node, getNodeDefinition(node));
@@ -3370,7 +3699,10 @@ export function NodeCanvas({
       setDraggingNote(null);
     }
     onHistoryGroupEnd?.();
-    if (activeWire?.clickToConnect) {
+    if (activeWire && isAbstractSemanticZoom) {
+      connectingWireRef.current = null;
+      setConnectingWire(null);
+    } else if (activeWire?.clickToConnect) {
       setConnectingWire((current) => current ? { ...current, currentPos: finishBounds ? {
         x: ((event.clientX - finishBounds.left) / finishScale - pan.x) / zoom,
         y: ((event.clientY - finishBounds.top) / finishScale - pan.y) / zoom
@@ -3453,8 +3785,9 @@ export function NodeCanvas({
           const displayScale = getCanvasDisplayScale(containerRef.current);
           const rawX = node.x + (event.clientX - touchNodeGesture.x) / displayScale / zoom;
           const rawY = node.y + (event.clientY - touchNodeGesture.y) / displayScale / zoom;
-          const nextX = snapToGrid ? Math.round(rawX / GRID_SIZE) * GRID_SIZE : rawX;
-          const nextY = snapToGrid ? Math.round(rawY / GRID_SIZE) * GRID_SIZE : rawY;
+          const shouldSnap = shouldSnapCanvasPosition(snapToGrid, event.shiftKey || shiftDownRef.current);
+          const nextX = shouldSnap ? snapCanvasPositionToGrid(rawX, viewportRef.current.zoom, GRID_SIZE) : rawX;
+          const nextY = shouldSnap ? snapCanvasPositionToGrid(rawY, viewportRef.current.zoom, GRID_SIZE) : rawY;
           const movingIds = selectedNodeIds.includes(node.id) ? selectedNodeIds : [node.id];
           const deltaX = nextX - node.x;
           const deltaY = nextY - node.y;
@@ -3503,7 +3836,7 @@ export function NodeCanvas({
   };
 
   const startWire = (event, nodeId, pinId, direction, pinType) => {
-    if (event.button !== 0 || isLocked) return;
+    if (isAbstractSemanticZoom || event.button !== 0 || isLocked) return;
     event.stopPropagation();
     const position = getSocketPosition(nodeId, pinId, direction);
     const bounds = canvasGeometryRef.current.bounds;
@@ -3515,7 +3848,7 @@ export function NodeCanvas({
   };
 
   const startWireFromConnection = (event, connection, direction = 'output', moveExisting = false) => {
-    if (isLocked || !containerRef.current) return;
+    if (isAbstractSemanticZoom || isLocked || !containerRef.current) return;
     event.preventDefault?.();
     event.stopPropagation?.();
     const nodeId = direction === 'output' ? connection.sourceNodeId : connection.targetNodeId;
@@ -3639,7 +3972,7 @@ export function NodeCanvas({
       containerRef.current.setPointerCapture?.(event.pointerId);
       return;
     }
-    if (event.button === 0 && (event.altKey || altDownRef.current) && !event.shiftKey && !canvasLocked
+    if (!isAbstractSemanticZoom && event.button === 0 && (event.altKey || altDownRef.current) && !event.shiftKey && !canvasLocked
       && containerRef.current?.contains(event.target)
       && !isCardHit
       && !(event.target instanceof Element && event.target.closest('button, input, textarea, select, .node-config, [data-arrow-control-id], .canvas-tools, .canvas-breadcrumbs, .canvas-multiselect-toolbar'))) {
@@ -3748,7 +4081,7 @@ export function NodeCanvas({
   };
 
   const cutWire = (event, connection) => {
-    if (isLocked) return;
+    if (isAbstractSemanticZoom || isLocked) return;
     if (settings.uiSounds !== false) {
       unlockUiSounds();
       playUiSound('cut');
@@ -3776,7 +4109,7 @@ export function NodeCanvas({
     const startX = event.clientX;
     const startY = event.clientY;
     const startPan = viewportRef.current.pan;
-    const altKey = event.altKey || altDownRef.current;
+    const altKey = !isAbstractSemanticZoom && (event.altKey || altDownRef.current);
     const shiftKey = event.shiftKey;
     const startDrag = (lockRequest = null, lockGranted = !lockRequest, lockNodeIds = movingIds, cloneOnly = false) => {
       const drag = {
@@ -3893,8 +4226,17 @@ export function NodeCanvas({
     const minX = Math.min(...nodes.map((node) => node.x));
     const minY = Math.min(...nodes.map((node) => node.y));
     const cards = new Map([...(containerRef.current?.querySelectorAll('[data-node-card-id]') || [])].map((card) => [card.dataset.nodeCardId, card]));
-    const maxX = Math.max(...nodes.map((node) => node.x + (cards.get(node.id)?.getBoundingClientRect().width / displayScale / zoom || nodeWorldSizeCacheRef.current.sizes.get(node.id)?.width || NODE_WIDTH)));
-    const maxY = Math.max(...nodes.map((node) => node.y + (cards.get(node.id)?.getBoundingClientRect().height / displayScale / zoom || nodeWorldSizeCacheRef.current.sizes.get(node.id)?.height || estimateNodeCardHeight(node, getNodeDefinition(node)))));
+    const nodeSize = (node) => {
+      const card = cards.get(node.id);
+      const bounds = card?.classList.contains('canvas-node-abstract') ? null : card?.getBoundingClientRect();
+      const cachedSize = nodeWorldSizeCacheRef.current.sizes.get(node.id);
+      return {
+        width: bounds?.width ? bounds.width / displayScale / zoom : cachedSize?.width || NODE_WIDTH,
+        height: bounds?.height ? bounds.height / displayScale / zoom : cachedSize?.height || estimateNodeCardHeight(node, getNodeDefinition(node))
+      };
+    };
+    const maxX = Math.max(...nodes.map((node) => node.x + nodeSize(node).width));
+    const maxY = Math.max(...nodes.map((node) => node.y + nodeSize(node).height));
     const nextZoom = clamp(Math.min((viewWidth - 120) / (maxX - minX + 32), (viewHeight - 120) / (maxY - minY + 32), 1.2), 0.25, 1.2);
     setZoom(nextZoom);
     setPan({ x: (viewWidth - (maxX - minX) * nextZoom) / 2 - minX * nextZoom, y: (viewHeight - (maxY - minY) * nextZoom) / 2 - minY * nextZoom });
@@ -4048,20 +4390,91 @@ export function NodeCanvas({
     return () => window.cancelAnimationFrame(frame);
   }, [followRequest, focusWorldPoint, graphId, onFollowComplete, remoteActions]);
 
-  const computePath = (x1, y1, x2, y2) => {
-    if (wireStyle === 'straight') return `M ${x1} ${y1} L ${x2} ${y2}`;
+  const activeCanvasNodeId = containerRef.current?.ownerDocument?.activeElement?.closest?.('[data-node-card-id]')?.dataset.nodeCardId || '';
+  const semanticFullDetailNodeIds = useMemo(() => {
+    const ids = new Set([
+      selectedNodeId,
+      activeCanvasNodeId,
+      hoveredCanvasNode?.id,
+      pendingPinDragNodeId,
+      connectingWire?.nodeId,
+      connectingWire?.snapTarget?.nodeId,
+      connectingWire?.originalConnection?.sourceNodeId,
+      connectingWire?.originalConnection?.targetNodeId,
+      contextMenu?.nodeId,
+      focusRequest?.nodeId
+    ]);
+    ids.delete(null);
+    ids.delete(undefined);
+    ids.delete('');
+    return ids;
+  }, [selectedNodeId, activeCanvasNodeId, hoveredCanvasNode?.id, pendingPinDragNodeId, connectingWire?.nodeId, connectingWire?.snapTarget?.nodeId, connectingWire?.originalConnection?.sourceNodeId, connectingWire?.originalConnection?.targetNodeId, contextMenu?.nodeId, focusRequest?.nodeId]);
+  const isAbstractSemanticNode = useCallback(() => isAbstractSemanticZoom, [isAbstractSemanticZoom]);
+  const abstractSocketOffsetsByNode = useMemo(() => {
+    const result = new Map();
+    for (const node of nodes) {
+      const definition = nodeDefinitionsById.get(node.id);
+      const directions = {};
+      for (const [direction, connectionsByPin, pins] of [
+        ['input', connectionByNodePin.incoming, definition?.inputs || []],
+        ['output', connectionByNodePin.outgoing, definition?.outputs || []]
+      ]) {
+        const connectedPins = connectionsByPin.get(node.id);
+        const orderedPinIds = [...new Set([
+          ...pins.map((pin) => pin.id),
+          ...(connectedPins?.keys() || [])
+        ])];
+        const pinOrder = new Map(pins.map((pin, index) => [pin.id, index]));
+        orderedPinIds.sort((left, right) => (pinOrder.get(left) ?? Number.MAX_SAFE_INTEGER)
+          - (pinOrder.get(right) ?? Number.MAX_SAFE_INTEGER));
+        directions[direction] = new Map(orderedPinIds.map((pinId, index) => [
+          pinId,
+          CANVAS_SEMANTIC_ZOOM.abstractNodeHeight
+            * (0.16 + 0.68 * ((index + 1) / (orderedPinIds.length + 1)))
+        ]));
+      }
+      result.set(node.id, directions);
+    }
+    return result;
+  }, [nodes, connectionByNodePin, nodeDefinitionsById]);
+  const getAbstractSocketPosition = useCallback((nodeId, pinId, direction) => {
+    const position = localNodePositionById?.get(nodeId) || remoteNodePositionById.get(nodeId) || nodePositionById.get(nodeId);
+    const node = nodeById.get(nodeId);
+    if (!position || !node) return getSocketPosition(nodeId, pinId, direction);
+    const socket = getSocketPosition(nodeId, pinId, direction);
+    const cardHeight = nodeWorldSizeCacheRef.current.sizes.get(nodeId)?.height
+      || estimateNodeCardHeight(node, nodeDefinitionsById.get(nodeId));
+    const socketOffset = abstractSocketOffsetsByNode.get(nodeId)?.[direction]?.get(pinId)
+      ?? getSemanticSocketOffset(socket.y - position.y, cardHeight);
+    const scale = abstractNodeScalesById.get(nodeId) || 1;
+    return {
+      x: position.x + CANVAS_SEMANTIC_ZOOM.abstractNodeInset * scale
+        + (direction === 'output' ? CANVAS_SEMANTIC_ZOOM.abstractNodeWidth * scale : 0),
+      y: position.y + getSemanticNodeTop() + socketOffset * scale
+    };
+  }, [getSocketPosition, nodeById, nodePositionById, nodeDefinitionsById, localNodePositionById, remoteNodePositionById, abstractNodeScalesById, abstractSocketOffsetsByNode, nodeBoundsRevision]);
+  const getWirePreviewStart = (wire) => isAbstractSemanticZoom
+    ? getCanvasAbstractWireStartPosition(wire, getAbstractSocketPosition)
+    : wire.startPos || wire.start;
+  const computePath = (x1, y1, x2, y2, style = wireStyle) => {
+    if (style === 'straight') return `M ${x1} ${y1} L ${x2} ${y2}`;
     const curve = Math.max(Math.abs(x2 - x1) * 0.5, 52);
     return `M ${x1} ${y1} C ${x1 + curve} ${y1}, ${x2 - curve} ${y2}, ${x2} ${y2}`;
   };
   const getWireGeometry = useCallback((connection) => {
-    const start = getSocketPosition(connection.sourceNodeId, connection.sourcePinId, 'output');
-    const end = getSocketPosition(connection.targetNodeId, connection.targetPinId, 'input');
+    const start = isAbstractSemanticNode(connection.sourceNodeId)
+      ? getAbstractSocketPosition(connection.sourceNodeId, connection.sourcePinId, 'output')
+      : getSocketPosition(connection.sourceNodeId, connection.sourcePinId, 'output');
+    const end = isAbstractSemanticNode(connection.targetNodeId)
+      ? getAbstractSocketPosition(connection.targetNodeId, connection.targetPinId, 'input')
+      : getSocketPosition(connection.targetNodeId, connection.targetPinId, 'input');
+    const geometryWireStyle = isAbstractSemanticZoom ? 'straight' : wireStyle;
     const cached = wireGeometryCacheRef.current.get(connection.id);
     if (cached && cached.start.x === start.x && cached.start.y === start.y
-      && cached.end.x === end.x && cached.end.y === end.y && cached.wireStyle === wireStyle) return cached;
-    const path = computePath(start.x, start.y, end.x, end.y);
-    const curve = wireStyle === 'straight' ? 0 : Math.max(Math.abs(end.x - start.x) * 0.5, 52);
-    const split = wireStyle === 'straight'
+      && cached.end.x === end.x && cached.end.y === end.y && cached.wireStyle === geometryWireStyle) return cached;
+    const path = computePath(start.x, start.y, end.x, end.y, geometryWireStyle);
+    const curve = geometryWireStyle === 'straight' ? 0 : Math.max(Math.abs(end.x - start.x) * 0.5, 52);
+    const split = geometryWireStyle === 'straight'
       ? (() => {
           const mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
           return {
@@ -4080,7 +4493,7 @@ export function NodeCanvas({
       leftPath: split.leftPath ?? split.left,
       rightPath: split.rightPath ?? split.right,
       curve,
-      wireStyle,
+      wireStyle: geometryWireStyle,
       bounds: {
         left: Math.min(start.x, end.x, start.x + curve, end.x - curve, split.mid.x - conversionMarkerPadding),
         top: Math.min(start.y, end.y, split.mid.y - conversionMarkerPadding),
@@ -4090,7 +4503,7 @@ export function NodeCanvas({
     };
     wireGeometryCacheRef.current.set(connection.id, geometry);
     return geometry;
-  }, [getSocketPosition, wireStyle]);
+  }, [getSocketPosition, getAbstractSocketPosition, isAbstractSemanticNode, isAbstractSemanticZoom, wireStyle]);
   useEffect(() => {
     const connectionIds = new Set(connections.map((connection) => connection.id));
     for (const id of wireGeometryCacheRef.current.keys()) if (!connectionIds.has(id)) wireGeometryCacheRef.current.delete(id);
@@ -4112,7 +4525,9 @@ export function NodeCanvas({
     const arrowControl = event.target.closest?.('[data-arrow-control-id]');
     const tagGroupElement = event.target.closest?.('[data-tag-group-id]');
     const wireGroup = event.target.closest?.('[data-wire-id]');
-    const indexedWire = wireGroup || nodeCard || noteCard || arrowPath || arrowControl || tagGroupElement ? null : findNearbyWire(event.clientX, event.clientY);
+    const indexedWire = isAbstractSemanticZoom || wireGroup || nodeCard || noteCard || arrowPath || arrowControl || tagGroupElement
+      ? null
+      : findNearbyWire(event.clientX, event.clientY);
     const nodeId = nodeCard?.dataset.nodeCardId || null;
     const noteId = noteCard?.dataset.noteId || null;
     const arrowId = arrowPath?.dataset.arrowId || arrowControl?.dataset.arrowControlId || null;
@@ -4149,7 +4564,7 @@ export function NodeCanvas({
       arrowIds: arrowId ? (selectedArrowIds.includes(arrowId) ? selectedArrowIds : [arrowId]) : selectedArrowIds,
       nodeIds: menuNodeIds,
       groupId,
-      wireId: wireGroup?.dataset.wireId || indexedWire?.id || null,
+      wireId: isAbstractSemanticZoom ? null : wireGroup?.dataset.wireId || indexedWire?.id || null,
       node: menuNodeId ? nodes.find((node) => node.id === menuNodeId) : null
     });
   };
@@ -4166,18 +4581,13 @@ export function NodeCanvas({
     const lock = noteEditLocks[noteId];
     return Boolean(collaborationOnline && lock && (lock.userId !== currentUser?.id || lock.clientId !== collaborationClientId));
   };
-  const isNodeBeingMovedByOther = (nodeId) => {
-    const lock = nodeMoveLocks[nodeId];
-    return Boolean(collaborationOnline && lock && (lock.userId !== currentUser?.id || lock.clientId !== collaborationClientId));
-  };
-
   const gridSize = GRID_SIZE;
   const viewportZoom = viewportRef.current.zoom;
-  const gridPatternSize = gridSize * Math.max(1, Math.round(15 / (gridSize * viewportZoom)));
+  const gridPatternSize = getCanvasGridPatternSize(viewportZoom, gridSize);
   const gridScreenSize = gridPatternSize * viewportZoom;
   const gridDotSize = Math.max(1.2, 0.7 / viewportZoom) * viewportZoom;
-  const gridBackgroundX = ((viewportRef.current.pan.x % gridScreenSize) + gridScreenSize) % gridScreenSize;
-  const gridBackgroundY = ((viewportRef.current.pan.y % gridScreenSize) + gridScreenSize) % gridScreenSize;
+  const gridBackgroundX = getCanvasGridBackgroundOffset(viewportRef.current.pan.x, gridScreenSize);
+  const gridBackgroundY = getCanvasGridBackgroundOffset(viewportRef.current.pan.y, gridScreenSize);
   const inputConnectionByNodePin = connectionByNodePin.incoming;
   const tagGroupLayouts = useMemo(() => tagGroups.map((group) => {
     const members = nodes.filter((node) => (group.nodeIds || []).includes(node.id));
@@ -4199,7 +4609,15 @@ export function NodeCanvas({
           posY = node.y + (draggingNode.deltaY || 0);
         }
       }
-      return { x: posX, y: posY, width: cachedSize?.width || NODE_WIDTH, height: cachedSize?.height || estimateNodeCardHeight(node, getNodeDefinition(node)) };
+      const fallbackSize = { width: NODE_WIDTH, height: estimateNodeCardHeight(node, getNodeDefinition(node)) };
+      const displaySize = getCanvasNodeDisplaySize({
+        isAbstract: isAbstractSemanticZoom,
+        abstractScale: abstractNodeScalesById.get(node.id),
+        renderedSize: nodeWorldSizeCacheRef.current.renderedSizes.get(node.id),
+        cachedSize,
+        fallbackSize
+      });
+      return { x: posX, y: posY, width: displaySize?.width || NODE_WIDTH, height: displaySize?.height || fallbackSize.height };
     });
     const measured = measuredNodes.length ? measuredNodes : noteMembers.map((note) => ({ x: note.x, y: note.y, width: 224, height: 156 }));
     const side = 28;
@@ -4208,8 +4626,16 @@ export function NodeCanvas({
     const top = Math.min(...measured.map((item) => item.y)) - topPadding;
     const right = Math.max(...measured.map((item) => item.x + item.width)) + side;
     const bottom = Math.max(...measured.map((item) => item.y + item.height)) + side;
-    return { ...group, left, top, width: right - left, height: bottom - top };
-  }).filter(Boolean), [tagGroups, nodes, notes, wireLayoutRevision, nodeBoundsRevision, getNodeDefinition, draggingNode]);
+    return {
+      ...group,
+      left,
+      top,
+      width: right - left,
+      height: bottom - top,
+      layoutNodeCount: members.length,
+      layoutItemCount: members.length + noteMembers.length
+    };
+  }).filter(Boolean), [tagGroups, nodes, notes, wireLayoutRevision, nodeBoundsRevision, getNodeDefinition, draggingNode, isAbstractSemanticZoom, abstractNodeScalesById]);
   const nearbyTagGroups = (nodeIds) => {
     const selectedNodes = nodes.filter((node) => nodeIds.includes(node.id));
     if (!selectedNodes.length) return [];
@@ -4353,7 +4779,6 @@ const previewOutput = (node, outputId, seen = new Set()) => {
   return undefined;
 };
 
-  const activeCanvasNodeId = containerRef.current?.ownerDocument?.activeElement?.closest?.('[data-node-card-id]')?.dataset.nodeCardId || '';
   const nodeSpatialIndex = useMemo(() => createCanvasSpatialIndex(nodes, (node) => {
     return {
       left: node.x,
@@ -4573,11 +4998,13 @@ const previewOutput = (node, outputId, seen = new Set()) => {
       const affectedCards = new Set();
       for (const entry of entries) {
         const target = entry.target;
-        if (target.matches('[data-node-card-id]')) affectedCards.add(target);
+        if (target.matches('[data-node-card-id]:not(.canvas-node-abstract)')) affectedCards.add(target);
       }
       const sizes = nodeWorldSizeCacheRef.current.sizes;
+      const renderedSizes = nodeWorldSizeCacheRef.current.renderedSizes;
       const measurementScale = getCanvasDisplayScale() * zoomRef.current;
       let nodeBoundsChanged = false;
+      let renderedSizeChanged = false;
       let socketPositionsChanged = false;
       const positions = socketPositionCacheRef.current.positions;
       for (const card of affectedCards) {
@@ -4589,10 +5016,17 @@ const previewOutput = (node, outputId, seen = new Set()) => {
           width: Math.round(cardBounds.width / measurementScale * 100) / 100,
           height: Math.round(cardBounds.height / measurementScale * 100) / 100
         };
-        const previousSize = sizes.get(nodeId);
-        if (!previousSize || Math.abs(previousSize.width - nextSize.width) > 0.5 || Math.abs(previousSize.height - nextSize.height) > 0.5) {
-          sizes.set(nodeId, nextSize);
-          nodeBoundsChanged = true;
+        const previousRenderedSize = renderedSizes.get(nodeId);
+        if (!previousRenderedSize || Math.abs(previousRenderedSize.width - nextSize.width) > 0.5 || Math.abs(previousRenderedSize.height - nextSize.height) > 0.5) {
+          renderedSizes.set(nodeId, nextSize);
+          renderedSizeChanged = true;
+        }
+        if (!card.parentElement?.classList.contains('is-semantic-compact')) {
+          const previousSize = sizes.get(nodeId);
+          if (!previousSize || Math.abs(previousSize.width - nextSize.width) > 0.5 || Math.abs(previousSize.height - nextSize.height) > 0.5) {
+            sizes.set(nodeId, nextSize);
+            nodeBoundsChanged = true;
+          }
         }
         for (const row of card.querySelectorAll('.node-pin-row')) {
           const { nodeId: rowNodeId, pinId, direction } = row.dataset;
@@ -4609,16 +5043,16 @@ const previewOutput = (node, outputId, seen = new Set()) => {
       }
       if (nodeBoundsChanged) refreshNodeBounds((revision) => revision + 1);
       if (socketPositionsChanged) refreshSocketLayout((revision) => revision + 1);
-      if (nodeBoundsChanged || socketPositionsChanged) refreshWireLayout((revision) => revision + 1);
+      if (nodeBoundsChanged || renderedSizeChanged || socketPositionsChanged) refreshWireLayout((revision) => revision + 1);
     });
     const observedElements = new Set();
     const observeTree = (node) => {
       if (!(node instanceof Element)) return;
-      if (node.matches('[data-node-card-id]') && !observedElements.has(node)) {
+      if (node.matches('[data-node-card-id]:not(.canvas-node-abstract)') && !observedElements.has(node)) {
         observedElements.add(node);
         observer.observe(node);
       }
-      node.querySelectorAll('[data-node-card-id]').forEach((element) => {
+      node.querySelectorAll('[data-node-card-id]:not(.canvas-node-abstract)').forEach((element) => {
         if (observedElements.has(element)) return;
         observedElements.add(element);
         observer.observe(element);
@@ -4626,8 +5060,8 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     };
     const unobserveTree = (node) => {
       if (!(node instanceof Element)) return;
-      if (node.matches('[data-node-card-id]') && observedElements.delete(node)) observer.unobserve(node);
-      node.querySelectorAll('[data-node-card-id]').forEach((element) => {
+      if (node.matches('[data-node-card-id]:not(.canvas-node-abstract)') && observedElements.delete(node)) observer.unobserve(node);
+      node.querySelectorAll('[data-node-card-id]:not(.canvas-node-abstract)').forEach((element) => {
         if (observedElements.delete(element)) observer.unobserve(element);
       });
     };
@@ -4755,26 +5189,29 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     const fanout = wireFanout.counts.get(fanoutKey) || 1;
     const fanoutOrder = wireFanout.orders.get(connection.id) || 0;
     const shade = fanout > 1 ? (fanoutOrder % 2 === 0 ? -12 : 5) : 0;
-    const wireOpacity = fanout > 1 ? FANOUT_WIRE_OPACITIES[fanoutOrder % FANOUT_WIRE_OPACITIES.length] : singleWireOpacity;
+    const wireOpacity = isAbstractSemanticZoom
+      ? Math.min(fanout > 1 ? FANOUT_WIRE_OPACITIES[fanoutOrder % FANOUT_WIRE_OPACITIES.length] : singleWireOpacity, 0.64)
+      : fanout > 1 ? FANOUT_WIRE_OPACITIES[fanoutOrder % FANOUT_WIRE_OPACITIES.length] : singleWireOpacity;
     const baseColor = shade ? shadeWireColor(pinColor, shade) : pinColor;
     const sourceColor = needsConversion ? shadeWireColor(wireColorForType(sourceType), shade) : baseColor;
     const targetColor = needsConversion ? shadeWireColor(wireColorForType(targetType), shade) : baseColor;
     const wireTooltip = onSimulationPath ? `Simulation path${isCurrentSimulationWire ? ' · current wire' : ''}${latestSimulationStep?.sincePreviousNodeMs != null && isCurrentSimulationWire ? ` · ${latestSimulationStep.sincePreviousNodeMs.toFixed(2)} ms since previous node` : ''}` : undefined;
-    const visibleWire = needsConversion ? (
+    const visibleWire = needsConversion && !isAbstractSemanticZoom ? (
       <>
-        <path d={leftPath} className={`wire-visible ${active && wirePulse ? 'wire-visible-active' : ''} ${isSelectedNodeWire ? 'wire-connected-selected' : ''}`} data-tooltip={wireTooltip} style={{ '--wire-color': sourceColor }} />
-        <path d={rightPath} className={`wire-visible ${active && wirePulse ? 'wire-visible-active' : ''} ${isSelectedNodeWire ? 'wire-connected-selected' : ''}`} data-tooltip={wireTooltip} style={{ '--wire-color': targetColor }} />
+        <path d={leftPath} className={`wire-visible ${active && wirePulse && !isAbstractSemanticZoom ? 'wire-visible-active' : ''} ${isSelectedNodeWire ? 'wire-connected-selected' : ''}`} data-tooltip={wireTooltip} style={{ '--wire-color': sourceColor }} />
+        <path d={rightPath} className={`wire-visible ${active && wirePulse && !isAbstractSemanticZoom ? 'wire-visible-active' : ''} ${isSelectedNodeWire ? 'wire-connected-selected' : ''}`} data-tooltip={wireTooltip} style={{ '--wire-color': targetColor }} />
         <g transform={`translate(${mid.x}, ${mid.y})`} className="wire-conversion" style={{ pointerEvents: 'none', color: 'var(--text-secondary)' }} aria-hidden="true">
           <rect x="-7" y="-4" width="14" height="8" rx="4" />
           <Link2 x="-3.5" y="-3.5" size="7" stroke="currentColor" strokeWidth="1.5" />
         </g>
       </>
     ) : (
-      <path d={path} className={`wire-visible ${active && wirePulse ? 'wire-visible-active' : ''} ${isSelectedNodeWire ? 'wire-connected-selected' : ''}`} data-tooltip={wireTooltip} style={{ '--wire-color': baseColor }} />
+      <path d={path} className={`wire-visible ${active && wirePulse && !isAbstractSemanticZoom ? 'wire-visible-active' : ''} ${isSelectedNodeWire ? 'wire-connected-selected' : ''}`} data-tooltip={wireTooltip} style={{ '--wire-color': baseColor }} />
     );
     return (
       <g key={connection.id} className={`wire-group ${fanout > 1 ? 'is-fanout' : ''} ${denseWiring ? 'is-dense' : ''} ${isLocked ? 'is-locked' : ''} ${isSelectedNodeWire ? 'is-connected-selected' : ''} ${isPrimarySelectedWire ? 'is-primary-selection' : ''} ${onSimulationPath ? 'is-simulation-path' : ''} ${isCurrentSimulationWire ? 'is-simulation-current' : ''}`} data-wire-id={connection.id} style={{ '--wire-opacity': wireOpacity }}>
-        <path d={path} className={`wire-hit-area${wireSpatialIndex && hoveredWireId === connection.id ? ' is-indexed-hit-target' : ''}`} data-tooltip={shiftHeld ? outputPreview : undefined} aria-label={settings.requireModifierToCutWires ? `Click or drag with ${shortcutPlatform === 'macos' ? 'Option' : 'Alt'} to disconnect, or click to reroute` : (settings.doubleClickWireToCut ? 'Single click to reroute, double click to disconnect' : 'Single click to disconnect, double click to reroute')} onClick={(event) => {
+        <path d={path} className={`wire-hit-area${wireSpatialIndex && hoveredWireId === connection.id ? ' is-indexed-hit-target' : ''}`} data-tooltip={shiftHeld ? outputPreview : undefined} aria-label={isAbstractSemanticZoom ? 'Graph connection' : settings.requireModifierToCutWires ? `Click or drag with ${shortcutPlatform === 'macos' ? 'Option' : 'Alt'} to disconnect, or click to reroute` : (settings.doubleClickWireToCut ? 'Single click to reroute, double click to disconnect' : 'Single click to disconnect, double click to reroute')} onClick={(event) => {
+          if (isAbstractSemanticZoom) return;
           if (Date.now() < suppressWireClickUntilRef.current) return;
           const altOrOptionHeld = Boolean(event.altKey || altDownRef.current);
           if (settings.requireModifierToCutWires && !altOrOptionHeld) {
@@ -4832,7 +5269,7 @@ const previewOutput = (node, outputId, seen = new Set()) => {
           }, 220);
           wirePendingClickRef.current = { connectionId: connection.id, timer };
         }} onDoubleClick={(event) => {
-          if (isLocked) return;
+          if (isAbstractSemanticZoom || isLocked) return;
           if (Date.now() < suppressWireClickUntilRef.current) return;
           const altOrOptionHeld = Boolean(event.altKey || altDownRef.current);
           if (settings.requireModifierToCutWires && !altOrOptionHeld) return;
@@ -4854,7 +5291,6 @@ const previewOutput = (node, outputId, seen = new Set()) => {
       </g>
     );
   };
-
   const canvasGeometry = canvasGeometryRef.current;
   const canvasWidth = canvasGeometry.width;
   const canvasHeight = canvasGeometry.height;
@@ -4874,21 +5310,38 @@ const previewOutput = (node, outputId, seen = new Set()) => {
       const targetIndex = Math.max(0, (nodeDefinitionsById.get(target.id)?.inputs || []).indexOf(targetPin));
       const sourceOffset = socketPositionCacheRef.current.positions.get(`${source.id}\u0000${connection.sourcePinId}\u0000output`);
       const targetOffset = socketPositionCacheRef.current.positions.get(`${target.id}\u0000${connection.targetPinId}\u0000input`);
-      const startX = source.x + (sourceOffset?.x ?? NODE_WIDTH);
-      const startY = source.y + (sourceOffset?.y ?? 72 + sourceIndex * 23);
-      const endX = target.x + (targetOffset?.x ?? 0);
-      const endY = target.y + (targetOffset?.y ?? 72 + targetIndex * 23);
-      const curve = wireStyle === 'straight' ? 0 : Math.max(Math.abs(endX - startX) * 0.5, 52);
+      const getIndexedSocket = (node, direction, offset, index, pinId) => {
+        const socketY = offset?.y ?? 72 + index * 23;
+        if (isAbstractSemanticNode(node.id)) {
+          const cardHeight = nodeWorldSizeCacheRef.current.sizes.get(node.id)?.height
+            || estimateNodeCardHeight(node, nodeDefinitionsById.get(node.id));
+          const abstractOffset = abstractSocketOffsetsByNode.get(node.id)?.[direction]?.get(pinId)
+            ?? getSemanticSocketOffset(socketY, cardHeight);
+          const scale = abstractNodeScalesById.get(node.id) || 1;
+          return {
+            x: node.x + CANVAS_SEMANTIC_ZOOM.abstractNodeInset * scale
+              + (direction === 'output' ? CANVAS_SEMANTIC_ZOOM.abstractNodeWidth * scale : 0),
+            y: node.y + getSemanticNodeTop() + abstractOffset * scale
+          };
+        }
+        return {
+          x: node.x + (offset?.x ?? (direction === 'output' ? NODE_WIDTH : 0)),
+          y: node.y + socketY
+        };
+      };
+      const start = getIndexedSocket(source, 'output', sourceOffset, sourceIndex, connection.sourcePinId);
+      const end = getIndexedSocket(target, 'input', targetOffset, targetIndex, connection.targetPinId);
+      const curve = isAbstractSemanticZoom || wireStyle === 'straight' ? 0 : Math.max(Math.abs(end.x - start.x) * 0.5, 52);
       return {
-        left: Math.min(startX, endX, startX + curve, endX - curve) - 32,
-        top: Math.min(startY, endY) - 32,
-        right: Math.max(startX, endX, startX + curve, endX - curve) + 32,
-        bottom: Math.max(startY, endY) + 32
+        left: Math.min(start.x, end.x, start.x + curve, end.x - curve) - 32,
+        top: Math.min(start.y, end.y) - 32,
+        right: Math.max(start.x, end.x, start.x + curve, end.x - curve) + 32,
+        bottom: Math.max(start.y, end.y) + 32
       };
     });
-  }, [connections, nodeById, nodeDefinitionInputsToken, nodeDefinitionsById, wireStyle, wireIndexThreshold, socketLayoutRevision, nodeBoundsRevision]);
+  }, [connections, nodeById, nodeDefinitionInputsToken, nodeDefinitionsById, wireStyle, wireIndexThreshold, socketLayoutRevision, nodeBoundsRevision, isAbstractSemanticZoom, isAbstractSemanticNode, abstractNodeScalesById, abstractSocketOffsetsByNode]);
   const visibleWireIds = useMemo(() => {
-    const queryInputs = [connections, wireSpatialIndex, wireIndexThreshold, nodeConnectionsById, selectedNodeIds, localNodePositionById, remoteNodePositionById, connectingWire, getWireGeometry, wireStyle, wireViewportWidth, wireViewportHeight, isWheelZooming, debugMode, rendererDebug.wireCullOverscan, rendererDebug.zoomCullBuffer];
+    const queryInputs = [connections, wireSpatialIndex, wireIndexThreshold, nodeConnectionsById, selectedNodeIds, localNodePositionById, remoteNodePositionById, connectingWire, getWireGeometry, wireStyle, isAbstractSemanticZoom, semanticFullDetailNodeIds, wireViewportWidth, wireViewportHeight, isWheelZooming, debugMode, rendererDebug.wireCullOverscan, rendererDebug.zoomCullBuffer];
     const previousQueryInputs = visibleWireQueryInputsRef.current;
     if (connections.length <= wireIndexThreshold || !(wireViewportWidth > 0 && wireViewportHeight > 0 && zoom > 0)) {
       visibleWireIdsCacheRef.current = null;
@@ -5013,6 +5466,10 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     return closest;
   };
   const updateHoveredWire = (event) => {
+    if (isAbstractSemanticZoom) {
+      setHoveredWireId((current) => current === null ? current : null);
+      return;
+    }
     if (connectingWire || draggingNode?.historyStarted || draggingNote || isPanning || selectionBox) {
       setHoveredWireId((current) => current === null ? current : null);
       return;
@@ -5030,8 +5487,9 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     setHoveredWireId((current) => current === (nearest?.id || null) ? current : nearest?.id || null);
   };
   const handleIndexedWireClick = (event) => {
+    if (isAbstractSemanticZoom) return;
     if (Date.now() < suppressWireClickUntilRef.current) return;
-    if (!wireSpatialIndex || event.target instanceof Element && event.target.closest('[data-wire-id], [data-node-card-id], [data-note-id], [data-tag-group-id], [data-arrow-id], [data-arrow-control-id], .canvas-note-timeline, button, input, textarea, select, .canvas-tools, .canvas-breadcrumbs, .canvas-chat-bubble')) return;
+    if (!wireSpatialIndex || event.target instanceof Element && event.target.closest('[data-wire-id], [data-node-card-id], [data-note-id], [data-tag-group-id], [data-arrow-id], [data-arrow-control-id], .canvas-note-timeline, .canvas-minimap, button, input, textarea, select, .canvas-tools, .canvas-breadcrumbs, .canvas-chat-bubble')) return;
     const connection = findNearbyWire(event.clientX, event.clientY);
     if (!connection) return;
     if (isLocked) return;
@@ -5099,6 +5557,17 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     }
   };
   const effectiveCanvasQuality = canvasQualityMode === 'auto' ? autoCanvasQuality : canvasQualityMode;
+  const minimapNodeSizes = useMemo(() => new Map(nodes.map((node) => {
+    const measured = nodeWorldSizeCacheRef.current.sizes.get(node.id);
+    return [node.id, measured || { width: NODE_WIDTH, height: estimateNodeCardHeight(node, nodeDefinitionsById.get(node.id)) }];
+  })), [nodeBoundsRevision, nodeDefinitionsById, nodes]);
+  const connectingWirePreviewPath = connectingWire ? (() => {
+    const start = getWirePreviewStart(connectingWire);
+    const style = isAbstractSemanticZoom ? 'straight' : wireStyle;
+    return connectingWire.direction === 'output'
+      ? computePath(start.x, start.y, connectingWire.currentPos.x, connectingWire.currentPos.y, style)
+      : computePath(connectingWire.currentPos.x, connectingWire.currentPos.y, start.x, start.y, style);
+  })() : '';
   const toolbarSelectedNodeIds = new Set(selectedNodeIds);
   const selectedWireCount = connections.reduce((count, connection) => count + Number(toolbarSelectedNodeIds.has(connection.sourceNodeId) || toolbarSelectedNodeIds.has(connection.targetNodeId)), 0);
   const selectedNodeMoveLocked = selectedNodeIds.some(isNodeBeingMovedByOther);
@@ -5159,13 +5628,13 @@ const previewOutput = (node, outputId, seen = new Set()) => {
   const safeRight = Math.max(safeLeft, visibleCanvas.right - safeMargin);
   const safeTop = Math.min(visibleCanvas.bottom, visibleCanvas.top + safeMargin);
   const safeBottom = Math.max(safeTop, visibleCanvas.bottom - safeMargin);
-  const canvasToolsBounds = canvasGeometry.tools;
-  const canvasToolsObstacle = canvasToolsBounds && canvasBounds ? {
-    left: (canvasToolsBounds.left - canvasBounds.left) / canvasDisplayScale - 10,
-    top: (canvasToolsBounds.top - canvasBounds.top) / canvasDisplayScale - 10,
-    right: (canvasToolsBounds.right - canvasBounds.left) / canvasDisplayScale + 10,
-    bottom: (canvasToolsBounds.bottom - canvasBounds.top) / canvasDisplayScale + 10
+  const getCanvasOverlayObstacle = (bounds) => bounds && canvasBounds ? {
+    left: (bounds.left - canvasBounds.left) / canvasDisplayScale - 10,
+    top: (bounds.top - canvasBounds.top) / canvasDisplayScale - 10,
+    right: (bounds.right - canvasBounds.left) / canvasDisplayScale + 10,
+    bottom: (bounds.bottom - canvasBounds.top) / canvasDisplayScale + 10
   } : null;
+  const canvasOverlayObstacles = [getCanvasOverlayObstacle(canvasGeometry.tools), getCanvasOverlayObstacle(canvasGeometry.breadcrumbs)].filter(Boolean);
   const remoteCursorViews = remoteActions.filter((peer) => peer.action?.cursor).map((peer) => {
     const cursor = peer.action.cursor;
     const screenX = pan.x + cursor.x * zoom;
@@ -5184,16 +5653,12 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     let left = centerX + dx * scale - 10;
     let top = centerY + dy * scale - 10;
     let edge = xScale <= yScale ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'top' : 'bottom');
-    const overlapsTools = canvasToolsObstacle && left < canvasToolsObstacle.right && left + 20 > canvasToolsObstacle.left && top < canvasToolsObstacle.bottom && top + 20 > canvasToolsObstacle.top;
-    if (overlapsTools) {
-      const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-      const alternatives = [
-        { left: clamp(canvasToolsObstacle.left - 20, safeLeft - 10, safeRight - 10), top: safeTop - 10, edge: 'top' },
-        { left: safeRight - 10, top: clamp(canvasToolsObstacle.bottom, safeTop - 10, safeBottom - 10), edge: 'right' }
-      ].filter((point) => !(point.left < canvasToolsObstacle.right && point.left + 20 > canvasToolsObstacle.left && point.top < canvasToolsObstacle.bottom && point.top + 20 > canvasToolsObstacle.top));
-      alternatives.sort((a, b) => Math.hypot(a.left - left, a.top - top) - Math.hypot(b.left - left, b.top - top));
-      if (alternatives.length) ({ left, top, edge } = alternatives[0]);
-    }
+    ({ left, top, edge } = avoidCanvasOverlayObstacles({ left, top, edge }, canvasOverlayObstacles, {
+      left: safeLeft - 10,
+      right: safeRight - 10,
+      top: safeTop - 10,
+      bottom: safeBottom - 10
+    }));
     return {
       peer,
       offscreen: true,
@@ -5203,6 +5668,18 @@ const previewOutput = (node, outputId, seen = new Set()) => {
       edge
     };
   });
+  const minimapCollaborators = remoteCursorViews.map(({ peer }) => {
+    const cursor = peer.action.cursor;
+    const idle = peer.action.kind === 'idle' || peer.action.cursorIdle;
+    return {
+      userId: peer.userId,
+      username: peer.username,
+      x: cursor.x,
+      y: cursor.y,
+      avatar: peer.avatar,
+      color: idle ? '#858c98' : /^#[\da-f]{6}$/i.test(peer.color || '') ? peer.color : getCollaboratorColor(peer.userId)
+    };
+  }).filter((peer) => Number.isFinite(peer.x) && Number.isFinite(peer.y));
 
   const displayedGraphChatMessages = graphChatComposerOpen
     ? graphChatHistory.filter((bubble) => bubble.projectId === projectId).slice(-60)
@@ -5254,12 +5731,21 @@ const previewOutput = (node, outputId, seen = new Set()) => {
   return (
     <div
       ref={containerRef}
-      className={`node-canvas ${isPanning ? 'is-panning' : ''} ${isWheelPanning ? 'is-wheel-panning' : ''} ${isWheelZooming ? 'is-wheel-zooming' : ''} ${isPanning || isWheelPanning || isWheelZooming ? 'is-navigating-camera' : ''} ${draggingNode?.historyStarted && !draggingNode.released ? 'is-dragging-node' : ''} ${nodeMovePending && draggingNode?.historyStarted && !draggingNode.released ? 'is-node-move-pending' : ''} ${connectingWire ? 'is-connecting-wire' : ''} ${connectingWire?.clickToConnect ? 'is-click-connecting' : ''} ${graphChatComposerOpen ? 'has-graph-chat-composer' : ''} ${(altHeld || altDownRef.current) && !isLocked && !isPanning && !connectingWire && !drawingArrow && !(draggingNode?.historyStarted && !draggingNode.released) ? 'is-cutting-wires' : ''}`}
+      className={`node-canvas ${isPanning ? 'is-panning' : ''} ${isWheelPanning ? 'is-wheel-panning' : ''} ${isWheelZooming ? 'is-wheel-zooming' : ''} ${isPanning || isWheelPanning || isWheelZooming ? 'is-navigating-camera' : ''} ${draggingNode?.historyStarted && !draggingNode.released ? 'is-dragging-node' : ''} ${nodeMovePending && draggingNode?.historyStarted && !draggingNode.released ? 'is-node-move-pending' : ''} ${connectingWire ? 'is-connecting-wire' : ''} ${connectingWire?.clickToConnect ? 'is-click-connecting' : ''} ${graphChatComposerOpen ? 'has-graph-chat-composer' : ''} ${!isAbstractSemanticZoom && (altHeld || altDownRef.current) && !isLocked && !isPanning && !connectingWire && !drawingArrow && !(draggingNode?.historyStarted && !draggingNode.released) ? 'is-cutting-wires' : ''}`}
       style={{ display: isActive ? undefined : 'none' }}
       data-canvas-active={isActive ? 'true' : 'false'}
       data-performance={performanceReduced ? 'reduced' : 'normal'}
       data-canvas-quality={effectiveCanvasQuality}
+      data-semantic-zoom={semanticZoomLevel}
       data-theme-node-outline={settings.themeColorNodeOutlines === true ? 'true' : undefined}
+      onFocusCapture={(event) => {
+        const target = event.target;
+        setNodeEditorFocused(target instanceof Element && Boolean(target.closest('[data-node-card-id]')));
+      }}
+      onBlurCapture={(event) => {
+        const target = event.relatedTarget;
+        setNodeEditorFocused(target instanceof Element && Boolean(target.closest('[data-node-card-id]')));
+      }}
       data-theme-pin-wire-colors={settings.themePinWireColors !== false ? 'true' : undefined}
       data-canvas-locked={isLocked ? 'true' : 'false'}
       data-hovered-wire={hoveredWireId ? 'true' : undefined}
@@ -5387,8 +5873,10 @@ const previewOutput = (node, outputId, seen = new Set()) => {
     >
       {selectedNodeIds.length > 1 && !connectingWire && <div className="canvas-multiselect-toolbar" role="toolbar" aria-label="Selection actions" onPointerDown={(event) => event.stopPropagation()}>
         <span role="status" aria-live="polite">{selectedNodeIds.length} selected</span>
-        <button type="button" aria-label={`Disconnect ${selectedWireCount} connected wires`} title={`Disconnect wires${selectedWireCount ? ` (${selectedWireCount})` : ''}`} disabled={!selectedWireCount || selectedNodeMoveLocked || isLocked || canvasLocked || !canWriteGraphs} onClick={disconnectSelectedNodeWires}><Scissors size={15} /></button>
-        <button type="button" aria-label={`Delete ${selectedNodeIds.length} selected nodes`} title="Delete selected nodes" disabled={selectedNodeMoveLocked || isLocked || canvasLocked || !canWriteGraphs} onClick={() => deleteSelectedItems(selectedNodeIds, [], false, [])}><Trash2 size={15} /></button>
+        {!isAbstractSemanticZoom && <>
+          <button type="button" aria-label={`Disconnect ${selectedWireCount} connected wires`} title={`Disconnect wires${selectedWireCount ? ` (${selectedWireCount})` : ''}`} disabled={!selectedWireCount || selectedNodeMoveLocked || isLocked || canvasLocked || !canWriteGraphs} onClick={disconnectSelectedNodeWires}><Scissors size={15} /></button>
+          <button type="button" aria-label={`Delete ${selectedNodeIds.length} selected nodes`} title="Delete selected nodes" disabled={selectedNodeMoveLocked || isLocked || canvasLocked || !canWriteGraphs} onClick={() => deleteSelectedItems(selectedNodeIds, [], false, [])}><Trash2 size={15} /></button>
+        </>}
         <button type="button" aria-label="Clear node selection" title="Clear selection" onClick={() => selectNodes([])}><X size={15} /></button>
       </div>}
       {connectingWire?.clickToConnect && <div className="wire-connect-hint">Click or tap a matching socket to connect <kbd>Esc</kbd></div>}
@@ -5482,14 +5970,39 @@ const previewOutput = (node, outputId, seen = new Set()) => {
           const localPosition = localNodePositionById?.get(node.id);
           const displayPosition = localPosition || remotePosition || node;
           const nodeLoadFailed = nodeDefinitionsReady && (node.pluginUnavailable || !definition || definition.loadFailed);
+          const isAbstractNode = isAbstractSemanticNode(node.id);
+          const connectedInputPinIds = connectedInputIds.get(node.id) || EMPTY_PIN_SET;
+          const connectedOutputPinIds = connectionByNodePin.outgoing.get(node.id) || EMPTY_PIN_SET;
           const loadFailureReason = node.pluginId
             ? node.pluginUnavailable
               ? `${node.pluginName || node.pluginId} is not installed or available from a trusted source.`
               : `${node.pluginName || node.pluginId} is installed, but this node is not supported by this ARC Studio version.`
             : 'This node type is not supported by this ARC Studio version or its plugin is not installed.';
+          const semanticCardHeight = nodeWorldSizeCacheRef.current.sizes.get(node.id)?.height || estimateNodeCardHeight(node, definition);
+          const semanticPins = (connectedPinIds, direction) => {
+            const offsets = abstractSocketOffsetsByNode.get(node.id)?.[direction];
+            const pins = direction === 'input' ? definition?.inputs : definition?.outputs;
+            const pinIds = getCanvasAbstractPinIds(pins || [], connectedPinIds);
+            const pinSize = Math.max(4, Math.min(
+              28,
+              CANVAS_SEMANTIC_ZOOM.abstractNodeHeight * 0.68 / (pinIds.length + 1) * 0.9
+            ));
+            return pinIds.map((pinId) => {
+              const pin = pins?.find((item) => item.id === pinId);
+              return {
+                id: pinId,
+                offset: offsets?.get(pinId) ?? CANVAS_SEMANTIC_ZOOM.abstractNodeHeight / 2,
+                size: pinSize,
+                connected: connectedPinIds.has(pinId),
+                color: PinColors[pin?.colorType || pin?.type] || '#9299a6'
+              };
+            });
+          };
+          const deferNodeConfig = deferredNodeEditorIds.has(node.id)
+            || isCompactSemanticZoom && !semanticFullDetailNodeIds.has(node.id);
           return (
             <div
-              className={`node-position ${isWireSource ? 'is-wire-source' : ''} ${draggingNode && (draggingNode.nodeIds || [draggingNode.id]).includes(node.id) && draggingNode.historyStarted && !draggingNode.released ? 'is-node-dragging' : ''} ${shakingNodeId === node.id ? 'is-shaking' : ''} ${isSelected ? 'is-selected' : ''} ${isFindMatch ? 'is-canvas-find-match' : ''} ${isFindCurrent ? 'is-canvas-find-current' : ''} ${remoteOwner || nodeMoveLocked ? 'is-collaborator-active' : ''} ${remoteVisual.dragging ? 'is-collaborator-dragging' : ''} ${nodeMoveLocked ? 'is-node-move-locked' : ''} ${remotePosition ? 'is-remote-moving' : ''} ${remoteSelection ? 'is-collaborator-selected' : ''} ${nodeLoadFailed ? 'is-node-load-failed' : ''}`}
+              className={`node-position ${semanticZoomLevel === 'compact' ? 'is-semantic-compact' : ''} ${isWireSource ? 'is-wire-source' : ''} ${draggingNode && (draggingNode.nodeIds || [draggingNode.id]).includes(node.id) && draggingNode.historyStarted && !draggingNode.released ? 'is-node-dragging' : ''} ${shakingNodeId === node.id ? 'is-shaking' : ''} ${isSelected ? 'is-selected' : ''} ${isFindMatch ? 'is-canvas-find-match' : ''} ${isFindCurrent ? 'is-canvas-find-current' : ''} ${remoteOwner || nodeMoveLocked ? 'is-collaborator-active' : ''} ${remoteVisual.dragging ? 'is-collaborator-dragging' : ''} ${nodeMoveLocked ? 'is-node-move-locked' : ''} ${remotePosition ? 'is-remote-moving' : ''} ${remoteSelection ? 'is-collaborator-selected' : ''} ${nodeLoadFailed ? 'is-node-load-failed' : ''}`}
               key={node.id}
               style={{ transform: `translate3d(${displayPosition.x}px, ${displayPosition.y}px, 0)`, zIndex: isWireSource ? 18 : isSelected ? 16 : isWireRelated ? 14 : hoveredCanvasNode?.id === node.id ? hoveredCanvasNode.depth : undefined, '--collaborator-color': remoteOwner?.color || nodeMoveLock?.color }}
               inert={nodeMoveLocked ? '' : undefined}
@@ -5499,54 +6012,72 @@ const previewOutput = (node, outputId, seen = new Set()) => {
               onContextMenuCapture={nodeMoveLocked ? (event) => { event.preventDefault(); event.stopPropagation(); } : undefined}
               onPointerDown={nodeLoadFailed ? undefined : (event) => beginNodeDrag(event, node)}
             >
-              <CanvasNode
-                node={node}
-                definition={definition}
-                loadFailed={nodeLoadFailed}
-                loadFailureReason={loadFailureReason}
-                authToken={authToken}
-                connectedInputIds={connectedInputIds.get(node.id) || EMPTY_PIN_SET}
-                connectedOutputIds={connectionByNodePin.outgoing.get(node.id) || EMPTY_PIN_SET}
-                pinRevealEnabled={settings.progressiveSocketReveal !== false}
-                compactNodes={settings.compactNodes === true}
-                manageOcclusion
-                deferConfig={deferredNodeEditorIds.has(node.id)}
-                isCanvasNavigating={deferredNodeEditorIds.has(node.id) && (isPanning || isWheelPanning || isWheelZooming)}
-                reservedHeight={deferredNodeEditorIds.has(node.id) ? nodeWorldSizeCacheRef.current.sizes.get(node.id)?.height || estimateNodeCardHeight(node, definition) : 0}
-                onCanvasNodeHover={onCanvasNodeHover}
-                isNodeDragging={Boolean(draggingNode && (draggingNode.nodeIds || [draggingNode.id]).includes(node.id) && draggingNode.historyStarted && !draggingNode.released)}
-                isConnectingWire={Boolean(connectingWire?.nodeId === node.id || pendingPinDragNodeId === node.id)}
-                connectingPin={connectingWire?.nodeId === node.id ? connectingWire : pendingPinDragNodeId === node.id ? pendingPinDragRef.current : null}
-                autoRevealInputs={autoRevealInputNodeIds.has(node.id) || remoteSocketReveal.inputs}
-                autoRevealOutputs={remoteSocketReveal.outputs}
-                incomingConnections={connectionByNodePin.incoming.get(node.id)}
-                nodeById={nodeById}
-                nodeDefinitionsById={nodeDefinitionsById}
-                componentsV2SourceConnected={Boolean(connectionByNodePin.incoming.get(node.id)?.get('components') && ['build_components', 'modify_components_v2'].includes(nodeById.get(connectionByNodePin.incoming.get(node.id).get('components').sourceNodeId)?.type))}
-                graphVariables={canvasGraphVariables}
-                eventTemplatePaths={eventTemplatePaths}
-                templatePreviewValues={templatePreviewValues}
-                modalFieldOptions={modalFieldOptions}
-                appEmojis={appEmojis}
-                mediaAssets={mediaAssets}
-                onUploadMedia={onUploadMedia}
-                onLoadMediaContent={onLoadMediaContent}
-                callableGraphs={callableGraphs}
-                snappedPin={connectingWire?.snapTarget?.nodeId === node.id ? connectingWire.snapTarget : null}
-                selected={isSelected}
-                illuminated={activePulseNodeIdSet.has(node.id)}
-                simulationMetric={simulationMetricsByNode.get(node.id)}
-                simulationActive={Boolean(simulationOverlay?.running && latestSimulationStep?.nodeId === node.id)}
-                isLocked={isLocked}
-                findOptions={canvasFindOpen && canvasFindQuery.trim() ? {
-                  query: canvasFindQuery,
-                  matchCase: canvasFindCaseSensitive,
-                  wholeWord: canvasFindWholeWord,
-                  regex: canvasFindRegex
-                } : null}
-                isFindCurrent={isFindCurrent}
-                {...canvasNodeHandlers}
-              />
+              {isAbstractNode ? (
+                <CanvasAbstractNode
+                  node={node}
+                  definition={definition}
+                  zoom={zoomRef.current}
+                  scale={abstractNodeScalesById.get(node.id) || 1}
+                  inputPins={semanticPins(connectedInputPinIds, 'input')}
+                  outputPins={semanticPins(connectedOutputPinIds, 'output')}
+                  selected={isSelected}
+                  illuminated={activePulseNodeIdSet.has(node.id)}
+                  loadFailed={nodeLoadFailed}
+                  callableGraphs={callableGraphs}
+                  onSelect={canvasNodeHandlers.onSelect}
+                  onOpenFunctionGraph={canvasNodeHandlers.onOpenFunctionGraph}
+                />
+              ) : (
+                <CanvasNode
+                  node={node}
+                  definition={definition}
+                  loadFailed={nodeLoadFailed}
+                  loadFailureReason={loadFailureReason}
+                  authToken={authToken}
+                  connectedInputIds={connectedInputPinIds}
+                  connectedOutputIds={connectedOutputPinIds}
+                  pinRevealEnabled={settings.progressiveSocketReveal !== false}
+                  compactNodes={settings.compactNodes === true || isCompactSemanticZoom}
+                  manageOcclusion
+                  deferConfig={deferNodeConfig}
+                  semanticCompact={semanticZoomLevel === 'compact'}
+                  isCanvasNavigating={deferNodeConfig && (isPanning || isWheelPanning || isWheelZooming)}
+                  reservedHeight={semanticZoomLevel !== 'compact' && deferredNodeEditorIds.has(node.id) ? semanticCardHeight : 0}
+                  onCanvasNodeHover={onCanvasNodeHover}
+                  isNodeDragging={Boolean(draggingNode && (draggingNode.nodeIds || [draggingNode.id]).includes(node.id) && draggingNode.historyStarted && !draggingNode.released)}
+                  isConnectingWire={Boolean(connectingWire?.nodeId === node.id || pendingPinDragNodeId === node.id)}
+                  connectingPin={connectingWire?.nodeId === node.id ? connectingWire : pendingPinDragNodeId === node.id ? pendingPinDragRef.current : null}
+                  autoRevealInputs={autoRevealInputNodeIds.has(node.id) || remoteSocketReveal.inputs}
+                  autoRevealOutputs={remoteSocketReveal.outputs}
+                  incomingConnections={connectionByNodePin.incoming.get(node.id)}
+                  nodeById={nodeById}
+                  nodeDefinitionsById={nodeDefinitionsById}
+                  componentsV2SourceConnected={Boolean(connectionByNodePin.incoming.get(node.id)?.get('components') && ['build_components', 'modify_components_v2'].includes(nodeById.get(connectionByNodePin.incoming.get(node.id).get('components').sourceNodeId)?.type))}
+                  graphVariables={canvasGraphVariables}
+                  eventTemplatePaths={eventTemplatePaths}
+                  templatePreviewValues={templatePreviewValues}
+                  modalFieldOptions={modalFieldOptions}
+                  appEmojis={appEmojis}
+                  mediaAssets={mediaAssets}
+                  onUploadMedia={onUploadMedia}
+                  onLoadMediaContent={onLoadMediaContent}
+                  callableGraphs={callableGraphs}
+                  snappedPin={connectingWire?.snapTarget?.nodeId === node.id ? connectingWire.snapTarget : null}
+                  selected={isSelected}
+                  illuminated={activePulseNodeIdSet.has(node.id)}
+                  simulationMetric={simulationMetricsByNode.get(node.id)}
+                  simulationActive={Boolean(simulationOverlay?.running && latestSimulationStep?.nodeId === node.id)}
+                  isLocked={isLocked}
+                  findOptions={canvasFindOpen && canvasFindQuery.trim() ? {
+                    query: canvasFindQuery,
+                    matchCase: canvasFindCaseSensitive,
+                    wholeWord: canvasFindWholeWord,
+                    regex: canvasFindRegex
+                  } : null}
+                  isFindCurrent={isFindCurrent}
+                  {...canvasNodeHandlers}
+                />
+              )}
             </div>
           );
         })}
@@ -5558,11 +6089,15 @@ const previewOutput = (node, outputId, seen = new Set()) => {
             <path d={wireRangePath(animation.geometry, animation.t, 1)} pathLength="1" style={{ '--wire-cut-duration': `${animation.duration}ms` }} />
           </g>)}
           {connectingWire && <path
-            d={connectingWire.direction === 'output'
-              ? computePath(connectingWire.startPos.x, connectingWire.startPos.y, connectingWire.currentPos.x, connectingWire.currentPos.y)
-              : computePath(connectingWire.currentPos.x, connectingWire.currentPos.y, connectingWire.startPos.x, connectingWire.startPos.y)}
-            className={`wire-preview ${connectingWire.originalConnection ? 'wire-preview-reroute' : ''}`} style={{ '--wire-color': PinColors[connectingWire.pinType] || '#9299a6' }} />}
-          {remoteActions.filter((peer) => peer.action?.kind === 'wire-drag' && peer.action.start && peer.action.cursor).map((peer) => <RemoteWirePreview key={`remote-wire-${peer.userId}`} peer={peer} computePath={computePath} />)}
+            d={connectingWirePreviewPath}
+            className={`wire-preview${connectingWire.originalConnection ? ' wire-preview-reroute' : ''}${isAbstractSemanticZoom ? ' is-abstract' : ''}`} style={{ '--wire-color': PinColors[connectingWire.pinType] || '#9299a6' }} />}
+          {remoteActions.filter((peer) => peer.action?.kind === 'wire-drag' && peer.action.start && peer.action.cursor).map((peer) => <RemoteWirePreview
+            key={`remote-wire-${peer.userId}`}
+            peer={peer}
+            start={getWirePreviewStart(peer.action)}
+            computePath={computePath}
+            abstract={isAbstractSemanticZoom}
+          />)}
         </svg>
         {notes.map((note) => {
           const noteDragInitial = draggingNote?.noteIds?.includes(note.id) ? draggingNote.initialPositions[note.id] : null;
@@ -5614,12 +6149,12 @@ const previewOutput = (node, outputId, seen = new Set()) => {
           </article>;
         })}
         <div className="canvas-tag-group-label-layer" aria-label="Canvas sections">
-          {tagGroupLayouts.map((group) => <div key={group.id} className={`canvas-tag-group-label-anchor ${zoom < 0.48 ? 'is-zoomed-out' : ''}`} data-tag-group-id={group.id} style={{ left: group.left, top: group.top, width: group.width, height: group.height, '--tag-group-color': group.color, '--tag-label-size': `${Math.max(11, 12 / zoom)}px` }}>
+          {tagGroupLayouts.map((group) => <div key={group.id} className={`canvas-tag-group-label-anchor ${shouldCenterCanvasTagGroupLabel({ zoom, nodeCount: group.layoutNodeCount, itemCount: group.layoutItemCount, width: group.width, height: group.height }) ? 'is-centered' : ''} ${isAbstractSemanticZoom && group.nodeIds?.some((id) => selectedNodeIdSet.has(id)) ? 'has-selected-node' : ''}`} data-tag-group-id={group.id} style={{ left: group.left, top: group.top, width: group.width, height: group.height, '--tag-group-color': group.color, '--tag-label-size': `${Math.max(11, 12 / zoom)}px`, '--tag-label-max-width': isAbstractSemanticZoom ? '95%' : undefined }}>
             <button type="button" className="canvas-tag-group-label" data-tag-group-id={group.id} title="Triple-click to select nodes in this section" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); if (event.detail === 3) selectTagGroupNodes(group.id); }}>{group.name}</button>
           </div>)}
         </div>
         <div className="canvas-collaborator-cursors" aria-hidden="true">
-          {remoteCursorViews.filter((item) => !item.offscreen).map(({ peer }) => <RemoteCollaborationCursor key={`remote-cursor-${peer.userId}`} peer={peer} />)}
+          {remoteCursorViews.filter((item) => !item.offscreen).map(({ peer }) => <RemoteCollaborationCursor key={`remote-cursor-${peer.userId}`} peer={peer} scale={getCanvasCollaboratorCursorScale(zoom, semanticZoomLevel)} />)}
         </div>
         {remoteActions.filter((peer) => peer.action?.kind === 'library-drag' && peer.action.cursor).map((peer) => {
           const definition = definitionsByType.get(peer.action.nodeType);
@@ -5754,6 +6289,32 @@ const previewOutput = (node, outputId, seen = new Set()) => {
         </form>}
       </div>}
 
+      {minimapEnabled && graphId && <CanvasMinimap
+        visible={minimapVisible}
+        active={isActive}
+        deferRedraw={deferMinimapRedraw}
+        zoomedIn={zoomRef.current >= 0.8}
+        dimmed={zoomRef.current > 0.41 && Boolean(nodeEditorFocused || isStudioOpen || connectingWire || pendingPinDragNodeId
+          || draggingNode?.historyStarted && !draggingNode.released || draggingNote || draggingArrows
+          || drawingArrow || focusedNote || selectionBox || altHeld && !isLocked)}
+        nodes={nodes}
+        connections={connections}
+        nodeDefinitionsById={nodeDefinitionsById}
+        nodeSizes={minimapNodeSizes}
+        pan={pan}
+        zoom={zoom}
+        viewportWidth={canvasWidth}
+        viewportHeight={canvasHeight}
+        collaborators={minimapCollaborators}
+        quality={effectiveCanvasQuality}
+        wireStyle={settings.wireStyle}
+        onNavigate={({ x, y }) => {
+          const nextPan = { x: canvasWidth / 2 - x * zoom, y: canvasHeight / 2 - y * zoom };
+          viewportRef.current = { pan: nextPan, zoom };
+          setPan(nextPan);
+        }}
+      />}
+
       <div className="canvas-collaborator-offscreen-layer" aria-live="polite">
         {remoteCursorViews.filter((item) => item.offscreen).map(({ peer, left, top, angle, edge }) => <div key={`remote-offscreen-${peer.userId}`} className={`canvas-collaborator-offscreen is-edge-${edge} ${peer.action.kind === 'idle' || peer.action.cursorIdle ? 'is-idle' : ''}`} tabIndex={0} title={`${peer.username} is outside your view`} aria-label={`${peer.username} is outside your canvas view`} style={{ left, top, '--collaborator-color': peer.action.kind === 'idle' || peer.action.cursorIdle ? '#858c98' : peer.color, '--collaborator-angle': `${angle}deg` }}><i aria-hidden="true" /><span>{peer.username}</span></div>)}
       </div>
@@ -5801,7 +6362,7 @@ const previewOutput = (node, outputId, seen = new Set()) => {
           <button type="button" className="canvas-find-button canvas-find-close" onClick={() => setCanvasFindOpen(false)} title="Close find (Esc)" aria-label="Close canvas find" tabIndex={canvasFindOpen ? 0 : -1}><X size={14} /></button>
         </div>
       </div>
-      {!!(tagGroupLayouts.length || notes.length) && <aside className={`canvas-note-timeline${simulationOverlay ? ' has-simulation' : ''}`} aria-label="Graph sections and notes">
+      {settings.showCanvasTimeline !== false && !!(tagGroupLayouts.length || notes.length) && <aside className={`canvas-note-timeline${simulationOverlay ? ' has-simulation' : ''}`} aria-label="Graph sections and notes">
         <header>Sections &amp; notes</header>
         <div className="canvas-timeline-list">
           {tagGroupLayouts.map((group) => {
@@ -5854,8 +6415,8 @@ const previewOutput = (node, outputId, seen = new Set()) => {
             <button role="menuitem" disabled={isLocked} onClick={() => { onRequestEditTagGroup?.(group); setContextMenu(null); }}>Edit section</button>
             <button role="menuitem" className="is-danger" disabled={isLocked} onClick={() => { onTagGroupsChange?.(tagGroups.filter((item) => item.id !== group.id)); setContextMenu(null); }}><Trash2 size={14} />Delete section</button>
           </> : null;
-        })() : contextMenu.wireId ? <button role="menuitem" disabled={isLocked} onClick={() => { onConnectionsChange?.(connections.filter((wire) => wire.id !== contextMenu.wireId)); setContextMenu(null); }}>Disconnect wire</button> : contextMenu.nodeId ? <>
-          {(() => {
+        })() : contextMenu.wireId && !isAbstractSemanticZoom ? <button role="menuitem" disabled={isLocked} onClick={() => { onConnectionsChange?.(connections.filter((wire) => wire.id !== contextMenu.wireId)); setContextMenu(null); }}>Disconnect wire</button> : contextMenu.nodeId ? <>
+          {!isAbstractSemanticZoom && (() => {
             const ids = contextMenu.nodeIds?.length ? contextMenu.nodeIds : [contextMenu.nodeId];
             const connected = connections.filter((wire) => ids.includes(wire.sourceNodeId) || ids.includes(wire.targetNodeId));
             return <button role="menuitem" disabled={isLocked || ids.some(isNodeBeingMovedByOther) || !connected.length} onClick={() => { const selected = new Set(ids); onConnectionsChange?.(connections.filter((wire) => !selected.has(wire.sourceNodeId) && !selected.has(wire.targetNodeId))); setContextMenu(null); }}>Disconnect all sockets{ids.length > 1 ? ` (${connected.length})` : ''}</button>;
@@ -5893,10 +6454,10 @@ const previewOutput = (node, outputId, seen = new Set()) => {
             });
           })()}
           <button role="menuitem" disabled={isLocked || isNodeBeingMovedByOther(contextMenu.nodeId)} onClick={() => { onSaveNodePrefab?.(contextMenu.node); setContextMenu(null); }}>Save as node prefab</button>
-          <button role="menuitem" disabled={isLocked || isNodeBeingMovedByOther(contextMenu.nodeId)} onClick={() => { duplicateNode(contextMenu.nodeId); setContextMenu(null); }}>Duplicate node</button>
-          {contextMenu.nodeIds?.length > 1
+          {!isAbstractSemanticZoom && <button role="menuitem" disabled={isLocked || isNodeBeingMovedByOther(contextMenu.nodeId)} onClick={() => { duplicateNode(contextMenu.nodeId); setContextMenu(null); }}>Duplicate node</button>}
+          {!isAbstractSemanticZoom && (contextMenu.nodeIds?.length > 1
             ? <button role="menuitem" className="is-danger" disabled={isLocked || canvasLocked || !canWriteGraphs || contextMenu.nodeIds.some(isNodeBeingMovedByOther)} onClick={() => { deleteSelectedItems(contextMenu.nodeIds, [], false, []); setContextMenu(null); }}><Trash2 size={14} />Delete selected nodes ({contextMenu.nodeIds.length}) <span className="context-shortcut"><kbd>Delete</kbd></span></button>
-            : <button role="menuitem" className="is-danger" disabled={isLocked || isNodeBeingMovedByOther(contextMenu.nodeId)} onClick={() => { deleteNode(contextMenu.nodeId); setContextMenu(null); }}><Trash2 size={14} />Delete node <span className="context-shortcut"><kbd>Delete</kbd></span></button>}
+            : <button role="menuitem" className="is-danger" disabled={isLocked || isNodeBeingMovedByOther(contextMenu.nodeId)} onClick={() => { deleteNode(contextMenu.nodeId); setContextMenu(null); }}><Trash2 size={14} />Delete node <span className="context-shortcut"><kbd>Delete</kbd></span></button>)}
         </> : <>
           <button role="menuitem" disabled={isLocked} onClick={() => { onOpenPalette?.(contextMenu.position); setContextMenu(null); }}>Add node <span className="context-shortcut" aria-label="Shift plus A"><kbd>Shift</kbd><kbd>A</kbd></span></button>
           <button role="menuitem" disabled={isLocked} onClick={() => addNote(contextMenu.position)}>Add note {(settings.shortcuts?.addNote ?? DEFAULT_SHORTCUTS.addNote) && <span className="context-shortcut" data-shortcut={settings.shortcuts?.addNote ?? DEFAULT_SHORTCUTS.addNote}><kbd>{formatShortcut(settings.shortcuts?.addNote ?? DEFAULT_SHORTCUTS.addNote, shortcutPlatform)}</kbd></span>}</button>
@@ -5910,7 +6471,7 @@ const previewOutput = (node, outputId, seen = new Set()) => {
               return <button key={`remove-selected-${group.id}`} role="menuitem" disabled={isLocked} onClick={() => { onTagGroupsChange?.(tagGroups.map((item) => item.id === group.id ? { ...item, nodeIds: groupNodeIds.filter((id) => !removeIds.includes(id)) } : item)); setContextMenu(null); }}>Remove {removeIds.length > 1 ? 'selected from' : 'from'} {group.name}</button>;
             });
           })()}
-          <button role="menuitem" disabled={!clipboardRef.current || isLocked} onClick={() => { pasteNodes(); setContextMenu(null); }}>Paste {clipboardRef.current?.nodes?.length > 1 ? `${clipboardRef.current.nodes.length} nodes` : 'node'} <span className="context-shortcut"><kbd>{shortcutModifier}</kbd><kbd>V</kbd></span></button>
+          {!isAbstractSemanticZoom && <button role="menuitem" disabled={!clipboardRef.current || isLocked} onClick={() => { pasteNodes(); setContextMenu(null); }}>Paste {clipboardRef.current?.nodes?.length > 1 ? `${clipboardRef.current.nodes.length} nodes` : 'node'} <span className="context-shortcut"><kbd>{shortcutModifier}</kbd><kbd>V</kbd></span></button>}
           <button role="menuitem" onClick={() => { fitView(); setContextMenu(null); }}>Frame graph <span className="context-shortcut"><kbd>F</kbd></span></button>
         </>}
       </div>, document.body)}
