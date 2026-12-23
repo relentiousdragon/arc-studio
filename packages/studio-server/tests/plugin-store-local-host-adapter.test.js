@@ -55,7 +55,16 @@ test('local host adapter folders install declared files and register their nodes
         outputs: [
           { id: 'exec', label: 'Exec', type: 'exec' },
           { id: 'value', label: 'Value', type: 'string' }
-        ]
+        ],
+        simulationSafe: true
+      }, {
+        type: 'arc.local-fixture.unsafe',
+        label: 'Unsafe Fixture',
+        category: 'Fixture',
+        description: 'This node is not approved for simulator execution.',
+        color: '#36a981',
+        inputs: [{ id: 'exec', label: 'Exec', type: 'exec' }],
+        outputs: [{ id: 'exec', label: 'Exec', type: 'exec' }]
       }]
     };
 
@@ -95,6 +104,34 @@ test('local host adapter folders install declared files and register their nodes
       await PluginStore.executeAdapter('arc.local-fixture.run', { value: 'ready' }, { projectDir }),
       { type: 'arc.local-fixture.run', inputs: { value: 'ready' } }
     );
+
+    const { GraphRunner } = await import('../src/engine/GraphRunner.js');
+    const runSimulation = (nodeType, debug = false) => GraphRunner.execute({
+      id: `simulation-${nodeType}`,
+      nodes: [
+        { id: 'event', type: 'event_button_click' },
+        { id: 'adapter', type: nodeType }
+      ],
+      connections: [{
+        sourceNodeId: 'event',
+        sourcePinId: 'exec',
+        targetNodeId: 'adapter',
+        targetPinId: 'exec'
+      }]
+    }, 'INTERACTION_CREATE', {
+      type: 3,
+      data: { component_type: 2, custom_id: 'fixture' }
+    }, { mock: true, debug, projectDir, log: () => {} });
+
+    const normalSimulation = await runSimulation('arc.local-fixture.run');
+    assert.match(normalSimulation.error, /only run in Offline Simulator while Debug Mode is enabled/);
+
+    const safeSimulation = await runSimulation('arc.local-fixture.run', true);
+    assert.equal(safeSimulation.error, null);
+    assert.ok(safeSimulation.executedNodeIds.includes('adapter'));
+
+    const unsafeSimulation = await runSimulation('arc.local-fixture.unsafe', true);
+    assert.match(unsafeSimulation.error, /not approved to run in Offline Simulator/);
   } finally {
     if (previousDataDir === undefined) delete process.env.ARC_DATA_DIR;
     else process.env.ARC_DATA_DIR = previousDataDir;
