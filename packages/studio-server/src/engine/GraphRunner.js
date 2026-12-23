@@ -1773,14 +1773,17 @@ export class GraphRunner {
           currentExecWires.push(...findExecContinuation(targetNode.id, wire.targetPinId));
         } else if (NodeDefinitions[targetNode.type]?.pluginAdapter) {
           const definition = NodeDefinitions[targetNode.type];
-          if (context.mock && definition.hostAdapter) throw new Error(`${definition.category} nodes are disabled in Offline Simulator to prevent live database changes.`);
           const inputs = Object.fromEntries(definition.inputs.filter((pin) => pin.type !== 'exec').map((pin) => [
             pin.id,
             resolveDataInput(targetNode, pin.id, pin.defaultValue)
           ]));
-          const outputs = await PluginStore.executeAdapter(targetNode.type, inputs, { projectDir: context.projectDir });
+          const outputs = await PluginStore.executeAdapter(targetNode.type, inputs, {
+            projectDir: context.projectDir,
+            simulation: Boolean(context.mock),
+            debug: Boolean(context.debug)
+          });
           for (const [pinId, value] of Object.entries(outputs)) dataCache.set(`${targetNode.id}:${pinId}`, value);
-          log(`[Plugin Adapter] ${definition.label} completed in its isolated WebAssembly worker.`);
+          log(`[Plugin Adapter] ${definition.label} completed.`);
           currentExecWires.push(...findExecContinuation(targetNode.id, wire.targetPinId));
         } else if (DISCORD_GUILD_NODE_TYPES.has(targetNode.type)) {
           const { executeDiscordGuildNode } = await import('./nodes/runtime/discord_guild.js');
