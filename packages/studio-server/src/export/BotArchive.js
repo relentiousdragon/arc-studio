@@ -194,6 +194,7 @@ export function buildBotArchive(graphs = [], projectVariables = [], pluginAdapte
     { name: 'src/engine/MathOperations.js', data: readText('src/engine/MathOperations.js') },
     { name: 'src/engine/CronSchedule.js', data: readText('src/engine/CronSchedule.js') },
     { name: 'src/engine/PluginStore.js', data: pluginStoreSource },
+    { name: 'src/engine/WasmAdapterValues.js', data: readText('src/engine/WasmAdapterValues.js') },
     { name: 'src/engine/NodeRegistry.js', data: readText('src/engine/NodeRegistry.js') },
     { name: 'src/engine/NodeSchemaDefinitions.js', data: readText('src/engine/NodeSchemaDefinitions.js') },
     { name: 'src/engine/NodeRegistryContract.js', data: readText('src/engine/NodeRegistryContract.js') },
@@ -454,17 +455,16 @@ function createExportPluginStore(plugins) {
     ? `  { kind: 'wasm-adapter', id: ${JSON.stringify(plugin.id)}, nodes: ${JSON.stringify(plugin.nodes)}, module: new URL('../plugins/${plugin.id}/${plugin.version}/adapter.wasm', import.meta.url), limits: ${JSON.stringify(plugin.limits)} }`
     : `  { kind: 'host-adapter', id: ${JSON.stringify(plugin.id)}, nodes: ${JSON.stringify(plugin.nodes)}, config: ${JSON.stringify(plugin.config)}, execute: runtime${index}[${JSON.stringify(plugin.runtime.execute)}]${plugin.runtime.closeProject ? `, closeProject: runtime${index}[${JSON.stringify(plugin.runtime.closeProject)}]` : ''} }`).join(',\n');
   const imports = plugins.map((plugin, index) => plugin.kind === 'wasm-adapter' ? '' : `import * as runtime${index} from '../plugins/${plugin.id}/${plugin.runtime.module}';`).filter(Boolean).join('\n');
-  const wasmImport = plugins.some((plugin) => plugin.kind === 'wasm-adapter') ? "import { runWasmAdapter } from './WasmAdapterRuntime.js';" : '';
+  const wasmImport = plugins.some((plugin) => plugin.kind === 'wasm-adapter')
+    ? "import { runWasmAdapter } from './WasmAdapterRuntime.js';\nimport { normalizeWasmAdapterInput, validateWasmAdapterOutput } from './WasmAdapterValues.js';"
+    : '';
   const wasmRun = `    if (adapter.kind === 'wasm-adapter') {
       const definition = adapter.nodes.find((node) => node.type === nodeType);
       const safeInputs = {};
       for (const pin of definition.inputs) {
         if (pin.type === 'exec') continue;
-        let value = inputs?.[pin.id] ?? pin.defaultValue;
-        if (pin.type === 'string') { value = String(value ?? ''); if (Buffer.byteLength(value, 'utf8') > adapter.limits.inputBytes) throw new Error('Input ' + pin.label + ' exceeds the adapter input limit.'); }
-        else if (pin.type === 'number') { value = Number(value); if (!Number.isFinite(value)) throw new Error('Input ' + pin.label + ' must be a finite number.'); }
-        else if (pin.type === 'boolean') value = Boolean(value);
-        safeInputs[pin.id] = value;
+        const value = inputs?.[pin.id] ?? pin.defaultValue;
+        safeInputs[pin.id] = normalizeWasmAdapterInput(pin, value, adapter.limits.inputBytes);
       }
       if (Buffer.byteLength(JSON.stringify(safeInputs), 'utf8') > 1048576) throw new Error('Combined adapter inputs exceed the 1 MiB request limit.');
       const result = await runWasmAdapter(adapter.module, safeInputs, { timeoutMs: adapter.limits.timeoutMs, maxOutputBytes: adapter.limits.outputBytes });
@@ -472,10 +472,7 @@ function createExportPluginStore(plugins) {
       for (const pin of definition.outputs) {
         if (pin.type === 'exec' || result[pin.id] === undefined) continue;
         const value = result[pin.id];
-        if (pin.type === 'string' && (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > adapter.limits.outputBytes)) throw new Error('Adapter returned an invalid or oversized value for ' + pin.label + '.');
-        if (pin.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) throw new Error('Adapter returned an invalid number for ' + pin.label + '.');
-        if (pin.type === 'boolean' && typeof value !== 'boolean') throw new Error('Adapter returned an invalid boolean for ' + pin.label + '.');
-        outputs[pin.id] = value;
+        outputs[pin.id] = validateWasmAdapterOutput(pin, value, adapter.limits.outputBytes);
       }
       return outputs;
     }`;
