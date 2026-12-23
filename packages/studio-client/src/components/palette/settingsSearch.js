@@ -1,5 +1,8 @@
 const SETTINGS = [
-  ['canvas-quality', 'canvas', 'Canvas quality', 'Canvas behavior', 'rendering performance sharp quality'],
+  ['canvas-quality', 'canvas', 'Canvas quality', 'Canvas behavior', 'auto fast optimal quality rendering performance sharp'],
+  ['node-abstraction', 'canvas', 'Node abstraction', 'Canvas behavior', 'abstract nodes low zoom semantic zoom'],
+  ['canvas-minimap', 'canvas', 'Show minimap', 'Canvas behavior', 'graph overview viewport navigator shift space'],
+  ['canvas-sections-notes', 'canvas', 'Show Sections and Notes bar', 'Canvas behavior', 'graph sections notes list top left'],
   ['snap-to-grid', 'canvas', 'Snap to grid', 'Canvas behavior', 'align nodes while dragging'],
   ['zoom-canvas-wheel', 'canvas', 'Zoom with mouse wheel', 'Canvas behavior', 'zoom ctrl command trackpad'],
   ['right-click-pan', 'canvas', 'Right-click to pan canvas', 'Canvas behavior', 'context menu mouse pan'],
@@ -70,7 +73,7 @@ const SHORTCUT_SETTINGS = [
   ['addNote', 'Add note'], ['emojiPicker', 'Open emoji picker'], ['exportBot', 'Export bot'],
   ['saveGraph', 'Save graph'], ['undo', 'Undo'], ['redo', 'Redo']
 ];
-//
+// can you find me?
 export function getEditorSettingsSearchItems({
   desktopMode = false,
   localWorkspace = false,
