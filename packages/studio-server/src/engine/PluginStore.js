@@ -359,6 +359,7 @@ function loadBundledHostAdapters(root, { builtIn = false } = {}) {
     const nodeTypes = new Set();
     const nodes = manifest.nodes.map((node) => {
       if (!node || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,127}$/.test(node.type || '') || nodeTypes.has(node.type) || !String(node.label || '').trim() || !Array.isArray(node.inputs) || !Array.isArray(node.outputs)) throw new Error(`Bundled host adapter ${manifest.id} has an invalid node definition.`);
+      if (node.simulationSafe !== undefined && typeof node.simulationSafe !== 'boolean') throw new Error(`Bundled host adapter ${manifest.id} has an invalid simulationSafe declaration on ${node.type}.`);
       if (node.requiredPermission && !permissions.some((permission) => permission.id === node.requiredPermission)) throw new Error(`Bundled host adapter ${manifest.id} references an undeclared permission.`);
       nodeTypes.add(node.type);
       return { ...node, pluginAdapter: true, pluginId: manifest.id, hostAdapter: manifest.id };
@@ -1046,6 +1047,7 @@ async function installRemoteHostAdapter(entry, manifest, repository, botManager,
   const permissionIds = new Set((manifest.permissions || []).map((permission) => permission.id));
   for (const node of manifest.nodes || []) {
     if (!node.type.startsWith(`${manifest.id}.`)) throw new Error(`Adapter node ${node.type} must be namespaced under ${manifest.id}.`);
+    if (node.simulationSafe !== undefined && typeof node.simulationSafe !== 'boolean') throw new Error(`Adapter node ${node.type} has an invalid simulationSafe declaration.`);
     if (node.requiredPermission && !permissionIds.has(node.requiredPermission)) throw new Error(`Adapter node ${node.type} refers to an undeclared permission.`);
   }
   const granted = normalizePermissionGrant(entry.id, permissions, manifest.permissions);
@@ -1173,7 +1175,7 @@ async function installRemoteHostAdapter(entry, manifest, repository, botManager,
       thirdPartyNotices: definition.thirdPartyNotices,
       autoUpdate: false,
       settingsSchema: definition.settingsSchema,
-      nodes: definition.nodes.map(({ type, label, category, description, color, inputs, outputs, requiredPermission }) => ({ type, label, category, description, color, inputs, outputs, ...(requiredPermission ? { requiredPermission } : {}) })),
+      nodes: definition.nodes.map(({ type, label, category, description, color, inputs, outputs, requiredPermission, simulationSafe }) => ({ type, label, category, description, color, inputs, outputs, ...(requiredPermission ? { requiredPermission } : {}), ...(simulationSafe === true ? { simulationSafe: true } : {}) })),
       permissions: definition.permissions,
       installationId: preserveInstallationId ? previous.installationId : randomUUID(),
       installedAt: previous?.installedAt || new Date().toISOString(),
@@ -1654,7 +1656,7 @@ export class PluginStore {
         thirdPartyNotices: definition.thirdPartyNotices || [],
         autoUpdate: false,
         settingsSchema: definition.settingsSchema,
-        nodes: definition.nodes.map(({ type, label, category, description, color, inputs, outputs, requiredPermission }) => ({ type, label, category, description, color, inputs, outputs, ...(requiredPermission ? { requiredPermission } : {}) })),
+        nodes: definition.nodes.map(({ type, label, category, description, color, inputs, outputs, requiredPermission, simulationSafe }) => ({ type, label, category, description, color, inputs, outputs, ...(requiredPermission ? { requiredPermission } : {}), ...(simulationSafe === true ? { simulationSafe: true } : {}) })),
         permissions: definition.permissions,
         installationId,
         installedAt: previousPlugin?.installedAt || new Date().toISOString(),
@@ -1686,10 +1688,10 @@ export class PluginStore {
    * run a host or wasm adapter after checking its permissions and data
    * @param {string} nodeType
    * @param {object} inputs
-   * @param {{ projectDir?: string }} [options]
+   * @param {{ projectDir?: string, simulation?: boolean, debug?: boolean }} [options]
    * @returns {Promise<object>}
    */
-  static async executeAdapter(nodeType, inputs, { projectDir = '' } = {}) {
+  static async executeAdapter(nodeType, inputs, { projectDir = '', simulation = false, debug = false } = {}) {
     const plugin = Object.values(readInstalled()).find((item) => item.kind === 'wasm-adapter' && item.nodes?.some((node) => node.type === nodeType));
     const hostPlugin = Object.values(readInstalled()).find((item) => item.kind === 'host-adapter' && item.nodes?.some((node) => node.type === nodeType));
     if (hostPlugin) {
@@ -1699,6 +1701,8 @@ export class PluginStore {
       assertArcStudioCompatible(hostPlugin.name, hostPlugin.minArcStudioVersion || bundled.minArcStudioVersion);
       if (!projectDir) throw new Error('Project plugin settings are unavailable for this run.');
       const node = bundled.nodes.find((item) => item.type === nodeType);
+      if (simulation && !debug) throw new Error(`${node?.label || bundled.name} can only run in Offline Simulator while Debug Mode is enabled.`);
+      if (simulation && node?.simulationSafe !== true) throw new Error(`${node?.label || bundled.name} is not approved to run in Offline Simulator. Ask the plugin publisher to review its side effects.`);
       const requiredPermission = node?.requiredPermission || node?.permission;
       if (requiredPermission && !this.projectPermissions(projectDir, bundled.id).includes(requiredPermission)) {
         const permission = PROJECT_PERMISSION_DEFINITIONS.get(requiredPermission);
@@ -1771,7 +1775,7 @@ export class PluginStore {
         id: pluginId, name: definition.name, description: definition.description, author: definition.author,
         license: definition.license, version: definition.version, minArcStudioVersion: definition.minArcStudioVersion, kind: 'host-adapter', sourceType: 'local', sourceTrust: 'local', repositoryUrl: definition.repositoryUrl,
         thirdPartyNotices: definition.thirdPartyNotices || [], autoUpdate: false, settingsSchema: validatePluginSettingsSchema(definition.settingsSchema),
-        nodes: definition.nodes.map(({ type, label, category, description, color, inputs, outputs, requiredPermission }) => ({ type, label, category, description, color, inputs, outputs, ...(requiredPermission ? { requiredPermission } : {}) })),
+        nodes: definition.nodes.map(({ type, label, category, description, color, inputs, outputs, requiredPermission, simulationSafe }) => ({ type, label, category, description, color, inputs, outputs, ...(requiredPermission ? { requiredPermission } : {}), ...(simulationSafe === true ? { simulationSafe: true } : {}) })),
         permissions: definition.permissions,
         installationId: previous?.installationId || randomUUID(),
         installedAt: previous?.installedAt || new Date().toISOString(), installedBy: previous?.installedBy || installedBy || null,
