@@ -24,6 +24,7 @@ import { getVisibleNodeSockets } from '../../core/nodeSocketVisibility.js';
 import { NodeTypeIcon } from './NodeTypeIcon.jsx';
 import { regexRiskWarning, validateRegexConfiguration } from '../../../../studio-server/src/engine/nodes/runtime/RegexConfiguration.js';
 import { getConnectedTemplateInputPaths, resolveInferredObjectProperties } from '../../core/objectPropertySuggestions.js';
+import { normalizeGenericJsonValue, shouldShowNodeSchemaMismatchHint } from '../../core/nodeSchemaEditor.js';
 //
 const slashCommandNamePattern = /^[-_'\p{L}\p{N}\p{sc=Deva}\p{sc=Thai}]{1,32}$/u;
 const LEGACY_WEB_SERVER_PIN_IDS = ['path', 'method', 'status', 'content_type', 'template', 'routes_json', 'files_json'];
@@ -116,7 +117,7 @@ function CompactFallbackFields({ children, compact, expanded, onExpand }) {
   controlShownRef.current = false;
   return <CompactFallbackContext.Provider value={compact ? { expanded, onExpand, countRef, controlShownRef, changedFieldsRef } : null}>{children}</CompactFallbackContext.Provider>;
 }
-
+// who is json?
 function VariableJSONFallback({ type, value, onChange }) {
   const [draft, setDraft] = React.useState(null);
   const text = draft ?? JSON.stringify(value ?? defaultValueForType(type), null, 2);
@@ -578,7 +579,7 @@ function CommandMultiSelect({ options = [], value = [], onChange, ariaLabel }) {
 }
 
 function CanvasNodeView({
-  node, definition, loadFailed = false, loadFailureReason = 'This node type is unavailable.', authToken = '', connectedInputIds = new Set(), connectedOutputIds = new Set(), pinRevealEnabled = true, compactNodes = false, manageOcclusion = false, deferConfig = false, isCanvasNavigating = false, reservedHeight = 0, isNodeDragging = false, isConnectingWire = false, autoRevealInputs = false, autoRevealOutputs = false, incomingConnections, nodeById, nodeDefinitionsById, graphVariables = [], eventTemplatePaths = [], templatePreviewValues = {}, callableGraphs = [], selected = false, illuminated = false, simulationMetric = null, simulationActive = false, isLocked = false, findOptions = null, isFindCurrent = false,
+  node, definition, loadFailed = false, loadFailureReason = 'This node type is unavailable.', authToken = '', connectedInputIds = new Set(), connectedOutputIds = new Set(), pinRevealEnabled = true, compactNodes = false, manageOcclusion = false, deferConfig = false, semanticCompact = false, isCanvasNavigating = false, reservedHeight = 0, isNodeDragging = false, isConnectingWire = false, autoRevealInputs = false, autoRevealOutputs = false, incomingConnections, nodeById, nodeDefinitionsById, graphVariables = [], eventTemplatePaths = [], templatePreviewValues = {}, callableGraphs = [], selected = false, illuminated = false, simulationMetric = null, simulationActive = false, isLocked = false, findOptions = null, isFindCurrent = false,
   snappedPin = null, connectingPin = null, appEmojis = [], mediaAssets = [], onUploadMedia, onLoadMediaContent, modalFieldOptions = [], componentsV2SourceConnected = false, onSelect, onDelete, onNodeDataChange, onPinStartConnect, onSocketRevealHover, onSocketRevealLeave, onCanvasNodeHover, onOpenVariables, onOpenEmbedStudio, onOpenTextStudio, onOpenPermissionStudio, onOpenSlashCommandStudio, onOpenModalStudio, onOpenFunctionGraph
 }) {
   const nodeDef = definition || { label: node.label || node.type, color: '#778196', category: 'Node', inputs: [], outputs: [] };
@@ -592,7 +593,7 @@ function CanvasNodeView({
   const [expandedFallbackFields, setExpandedFallbackFields] = React.useState(false);
   const [dragHoveredPin, setDragHoveredPin] = React.useState(null);
   const [deferredNodeActive, setDeferredNodeActive] = React.useState(false);
-  const showNodeEditor = !deferConfig || selected || deferredNodeActive;
+  const showNodeEditor = selected || (!semanticCompact && (!deferConfig || deferredNodeActive));
   React.useEffect(() => { if (!isNodeDragging && !isConnectingWire) setDragHoveredPin(null); }, [isNodeDragging, isConnectingWire]);
   const wireDragWasActive = React.useRef(false);
   const wireDragPointerPosition = React.useRef(null);
@@ -842,7 +843,7 @@ function CanvasNodeView({
       <NodeFallbackTextStudioContext.Provider value={(label, value, maxLength, applyValue) => onOpenTextStudio?.(node, null, label, value, maxLength, applyValue)}>
       {!loadFailed && !isDeprecated && !nodeDef.requiresGenericEditor && <CompactFallbackFields compact={compactNodes} expanded={expandedFallbackFields} onExpand={() => setExpandedFallbackFields(true)}>{renderNodeConfig(node, nodeDef, update, graphVariables, callableGraphs, selectedVariable, onOpenVariables, onOpenEmbedStudio, onOpenTextStudio, onOpenPermissionStudio, onOpenSlashCommandStudio, onOpenModalStudio, connectedInputIds, appEmojis, authToken, modalFieldOptions, templatePreviewValues, componentsV2SourceConnected, templatePaths, incomingConnections, nodeById, nodeDefinitionsById, mediaAssets, onUploadMedia, onLoadMediaContent)}</CompactFallbackFields>}
       {!loadFailed && !isDeprecated && (nodeDef.requiresGenericEditor || nodeDef.editorOnlyInputs?.length > 0) && <div className="node-config node-config-stack node-schema-fallback">
-        {nodeDef.requiresGenericEditor && <span className="node-config-hint">This workspace schema differs from this client’s editor. These values are used by the workspace server.</span>}
+        {shouldShowNodeSchemaMismatchHint(nodeDef) && <span className="node-config-hint">This workspace schema differs from this client’s editor. These values are used by the workspace server.</span>}
         {nodeDef.editorOnlyInputs.filter((pin) => pin.type !== 'exec' && !connectedInputIds.has(pin.id)).map((pin) => {
           const value = node.data?.[pin.id] ?? pin.defaultValue;
           if (pin.type === 'boolean') return <FallbackCheckbox key={pin.id} label={pin.label} checked={Boolean(value)} onChange={(next) => update(pin.id, next)} />;
@@ -882,12 +883,15 @@ export const CanvasNode = React.memo(CanvasNodeView, areCanvasNodePropsEqual);
 function GenericJsonInput({ type, value, onChange }) {
   const expectedType = ['array', 'any', 'variable'].includes(type) ? type : 'object';
   const fallback = expectedType === 'array' ? [] : expectedType === 'object' ? {} : null;
-  const serialized = JSON.stringify(value ?? fallback, null, 2);
+  const normalized = normalizeGenericJsonValue(expectedType, value, fallback);
+  const serialized = JSON.stringify(normalized.value, null, 2);
   const [draft, setDraft] = React.useState(serialized);
   const [error, setError] = React.useState('');
   React.useEffect(() => {
-    setDraft(JSON.stringify(value ?? fallback, null, 2));
+    const nextValue = normalizeGenericJsonValue(expectedType, value, fallback);
+    setDraft(JSON.stringify(nextValue.value, null, 2));
     setError('');
+    if (nextValue.migrated) onChange(nextValue.value);
   }, [expectedType, value]);
   return <>
     <textarea rows={3} value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={() => {
