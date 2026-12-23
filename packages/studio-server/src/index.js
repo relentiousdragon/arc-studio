@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import { serverConfig } from './config.js';
 import { Logger } from './engine/Logger.js';
 import { UserStore } from './security/UserStore.js';
+import { activityAvatarPath } from './security/ActivityAvatar.js';
 import { StartupDiagnostics } from './engine/StartupDiagnostics.js';
 import { BotManager } from './engine/BotManager.js';
 import { createApiRouter } from './routes/api.js';
@@ -189,7 +190,12 @@ function publishPresence() {
     if (!client.arcAuthenticated || client.readyState !== WebSocket.OPEN || !client.arcPresence) continue;
     const peers = [...wss.clients].filter((peer) => peer !== client && peer.arcAuthenticated && peer.readyState === WebSocket.OPEN
       && peer.arcPresence?.projectId === client.arcPresence.projectId && peer.arcPresence?.graphId === client.arcPresence.graphId)
-      .map((peer) => ({ id: peer.arcUser?.id, username: peer.arcUser?.username, color: peer.arcColor || collaboratorColor(peer.arcUser?.id) }))
+      .map((peer) => ({
+        id: peer.arcUser?.id,
+        username: peer.arcUser?.username,
+        color: peer.arcColor || collaboratorColor(peer.arcUser?.id),
+        avatar: peer.arcAvatar
+      }))
       .filter((user) => user.id && user.username)
       .filter((user, index, users) => users.findIndex((item) => item.id === user.id) === index);
     client.send(JSON.stringify({ type: 'COLLABORATORS_UPDATED', payload: peers }));
@@ -850,6 +856,7 @@ wss.on('connection', (ws, request) => {
         collaborationLastSeen.record(ws.arcProjectId, '', ws.arcUser);
         ws.arcManager = managerForUser({ ...user, activeProjectId: ws.arcProjectId });
         ws.arcColor = assignedColor;
+        ws.arcAvatar = activityAvatarPath(ws.arcUser, serverConfig.sessionSecret);
         clearTimeout(authTimeout);
         ws.send(JSON.stringify({
           type: 'INIT_STATE',
@@ -1493,7 +1500,7 @@ wss.on('connection', (ws, request) => {
         if (ws.arcManager?.deletedGraphIds?.has(msg.graphId)) return;
         const now = Date.now();
         const kind = action.kind;
-        if (!['cursor', 'selection', 'node-drag', 'note-drag', 'wire-drag', 'arrow-drag', 'library-drag', 'navigation', 'node-edit', 'studio-focus', 'studio-draft', 'studio-cursor', 'idle'].includes(kind)) return;
+        if (!['cursor', 'selection', 'node-drag', 'note-drag', 'wire-drag', 'arrow-drag', 'library-drag', 'tag-group', 'navigation', 'node-edit', 'studio-focus', 'studio-draft', 'studio-cursor', 'idle'].includes(kind)) return;
         if (kind === 'studio-draft' && typeof action.studioId === 'string') {
           const lock = liveCollaborationStudioLocks.get(roomKey)?.get(action.studioId);
           if (lock?.locked) {
@@ -1519,7 +1526,7 @@ wss.on('connection', (ws, request) => {
           const cursor = point(action.cursor);
           if (!cursor) { clearCollaborationAction(false, true, typeof action.studioId === 'string' ? action.studioId : ''); return; }
           const room = liveCollaborationActions.get(roomKey) || new Map();
-          const envelope = { userId: ws.arcUser.id, username: ws.arcUser.username, color: ws.arcColor || collaboratorColor(ws.arcUser.id), projectId: ws.arcPresence.projectId, graphId: ws.arcPresence.graphId, action: { kind: 'idle', cursor }, updatedAt: now, revision: nextCollaborationActionRevision() };
+          const envelope = { userId: ws.arcUser.id, username: ws.arcUser.username, color: ws.arcColor || collaboratorColor(ws.arcUser.id), avatar: ws.arcAvatar, projectId: ws.arcPresence.projectId, graphId: ws.arcPresence.graphId, action: { kind: 'idle', cursor }, updatedAt: now, revision: nextCollaborationActionRevision() };
           room.set(ws.arcUser.id, envelope);
           liveCollaborationActions.set(roomKey, room);
           sendToCollaborationRoom(roomKey, { type: 'COLLAB_ACTION_UPDATED', payload: envelope }, ws);
@@ -1595,6 +1602,11 @@ wss.on('connection', (ws, request) => {
             cleanAction.start = start;
           }
           if (kind === 'node-edit' && typeof action.nodeId === 'string') cleanAction.nodeId = action.nodeId.slice(0, 100);
+        } else if (kind === 'tag-group') {
+          if (action.operation !== 'creating') return;
+          cleanAction = { kind, operation: 'creating' };
+          const cursor = point(action.cursor);
+          if (cursor) cleanAction.cursor = cursor;
         } else if (kind === 'studio-draft') {
           if (typeof action.studioId !== 'string' || action.studioId.length > 240 || !['embed', 'text', 'arguments', 'popup-modal'].includes(action.studioType) || !action.draft || typeof action.draft !== 'object' || Array.isArray(action.draft)) return;
           let serialized;
@@ -1610,7 +1622,7 @@ wss.on('connection', (ws, request) => {
           cleanAction = { kind, studioId: action.studioId, studioType: action.studioType, label: typeof action.label === 'string' ? action.label.slice(0, 80) : '' };
         } else if (kind === 'node-edit') {
           if (typeof action.nodeId !== 'string' || action.nodeId.length > 100) return;
-          cleanAction = { kind, nodeId: action.nodeId.slice(0, 100), mode: 'text' };
+          cleanAction = { kind, nodeId: action.nodeId.slice(0, 100), mode: action.mode === 'rename' ? 'rename' : 'text' };
         } else cleanAction = { kind: 'idle' };
         const room = liveCollaborationActions.get(roomKey) || new Map();
         const priorAction = room.get(ws.arcUser.id)?.action;
@@ -1619,7 +1631,7 @@ wss.on('connection', (ws, request) => {
         if (!['cursor', 'idle'].includes(kind) && !Array.isArray(cleanAction.socketReveals) && Array.isArray(priorAction?.socketReveals)) {
           cleanAction.socketReveals = priorAction.socketReveals;
         }
-        const envelope = { userId: ws.arcUser.id, username: ws.arcUser.username, color: ws.arcColor || collaboratorColor(ws.arcUser.id), projectId: ws.arcPresence.projectId, graphId: ws.arcPresence.graphId, action: cleanAction, updatedAt: now, revision: nextCollaborationActionRevision() };
+        const envelope = { userId: ws.arcUser.id, username: ws.arcUser.username, color: ws.arcColor || collaboratorColor(ws.arcUser.id), avatar: ws.arcAvatar, projectId: ws.arcPresence.projectId, graphId: ws.arcPresence.graphId, action: cleanAction, updatedAt: now, revision: nextCollaborationActionRevision() };
         if (kind === 'studio-draft') {
           const drafts = liveCollaborationStudioDrafts.get(roomKey) || new Map();
           drafts.set(`${ws.arcUser.id}:${cleanAction.studioId}`, envelope);
