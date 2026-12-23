@@ -11,3 +11,10 @@ export function mergeRemoteCollaborationActions(current, updates, projectId, gra
 
   return changed ? [...nextByUser.values()] : current;
 }
+
+export function clearRemoteCollaborationRevisions(revisions, projectId, graphId) {
+  const roomPrefix = `${projectId}:${graphId}:`;
+  for (const key of revisions.keys()) {
+    if (key.startsWith(roomPrefix)) revisions.delete(key);
+  }
+}
