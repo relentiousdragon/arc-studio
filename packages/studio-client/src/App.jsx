@@ -11,7 +11,7 @@ import { onPageBlur } from './core/pageFocus.js';
 import { installNativeContextMenuBridge } from './core/nativeContextMenus.js';
 import { closeDesktopPrompts, isDesktopPromptActive, showDesktopPrompt } from './core/desktopPrompts.js';
 import { ask as showNativeAsk, message as showNativeMessage } from '@tauri-apps/plugin-dialog';
-import { mergeRemoteCollaborationActions } from './core/collaborationActions.js';
+import { clearRemoteCollaborationRevisions, mergeRemoteCollaborationActions } from './core/collaborationActions.js';
 import { createCollaborationGraphPatch } from './core/collaborationGraphPatch.js';
 import { mergeCollaborativeValue } from './core/collaborationMerge.js';
 import { applyThemePreset, getAppIconAssetKey, getThemeIconPath, getThemeVisualEffects, normalizeThemePreset, THEME_PRESETS } from './core/themeEngine.js';
@@ -287,6 +287,8 @@ const DEFAULT_SETTINGS = {
   zoomCanvasWithScroll: false,
   canvasRightClickPan: false,
   canvasQuality: 'fast',
+  showMinimap: false,
+  showCanvasTimeline: true,
   showFrequentlyUsedLibraryItems: true,
   debugMode: false,
   rendererDebug: DEFAULT_RENDERER_DEBUG_SETTINGS,
@@ -294,6 +296,7 @@ const DEFAULT_SETTINGS = {
   wireStyle: 'bezier',
   progressiveSocketReveal: true,
   compactNodes: false,
+  nodeAbstraction: true,
   doubleClickWireToCut: false,
   requireModifierToCutWires: false,
   magneticSnap: true,
@@ -412,6 +415,7 @@ function getShortcutHelpRows({ settings, desktopMode, localDesktopWorkspace, sho
     ['Redo', Object.prototype.hasOwnProperty.call(shortcuts, 'redo')
       ? (!shortcuts.redo ? 'Unassigned' : formatShortcut(shortcuts.redo === DEFAULT_SHORTCUTS.redo ? getDefaultShortcut('redo', platform) : shortcuts.redo, platform))
       : formatShortcut(getDefaultShortcut('redo', platform), platform)],
+    ['Move selected nodes', 'Arrow keys, hold to move faster'],
     ['Copy / paste selected node', `${mod} + C / V`],
     ['Increase / decrease UI scale', `${mod} + + / −`],
     ['Pan canvas', 'Space + drag']
@@ -2687,14 +2691,11 @@ export function App() {
     const key = `${action.projectId}:${action.graphId}:${action.userId}`;
     pendingRemoteCollaborationActionsRef.current.set(key, action);
     if (remoteCollaborationActionTimerRef.current === null) {
-      remoteCollaborationActionTimerRef.current = window.setTimeout(
-        flushRemoteCollaborationActions,
-        COLLABORATION_ACTION_BATCH_MS
-      );
+      remoteCollaborationActionTimerRef.current = window.requestAnimationFrame(flushRemoteCollaborationActions);
     }
   }, [flushRemoteCollaborationActions]);
   const clearRemoteCollaborationActionBatch = useCallback(() => {
-    window.clearTimeout(remoteCollaborationActionTimerRef.current);
+    window.cancelAnimationFrame(remoteCollaborationActionTimerRef.current);
     remoteCollaborationActionTimerRef.current = null;
     pendingRemoteCollaborationActionsRef.current.clear();
   }, []);
@@ -2950,6 +2951,9 @@ export function App() {
   useEffect(() => {
     clearRemoteCollaborationActionBatch();
     setRemoteCollaborationActions([]);
+    if (activeProjectId && activeTabId) {
+      clearRemoteCollaborationRevisions(latestRemoteCollaborationRevisionRef.current, activeProjectId, activeTabId);
+    }
     setTransientCanvasArrows([]);
     setNodeMoveLockState({ roomKey: '', locks: {} });
     return () => sendCollaborationAction({ kind: 'idle' }, true);
@@ -3933,7 +3937,7 @@ export function App() {
         let registryLoadIssue = '';
         if (authToken) {
           try {
-            const registryResponse = await fetch(apiUrl('/api/nodes/registry'), { signal: controller.signal, cache: 'no-cache', headers: { 'x-arc-token': authToken } });
+            const registryResponse = await fetch(apiUrl('/api/nodes/registry'), { signal: controller.signal, cache: 'no-store', headers: { 'x-arc-token': authToken } });
             if (registryResponse.ok) {
               const registry = await registryResponse.json();
               const definitions = getNodeRegistryDefinitions(registry);
@@ -4092,7 +4096,7 @@ export function App() {
       return undefined;
     }
     let cancelled = false;
-    fetch(apiUrl('/api/plugins/installed'), { headers: { 'x-arc-token': authToken } })
+    fetch(apiUrl('/api/plugins/installed'), { headers: { 'x-arc-token': authToken }, cache: 'no-store' })
       .then((response) => {
         if (!response.ok) throw new Error(`Workspace returned HTTP ${response.status}.`);
         return response.json();
@@ -4489,8 +4493,8 @@ export function App() {
         do {
           completedRequestVersion = registryRefreshRequestVersion;
           const [pluginsResponse, registryResponse] = await Promise.all([
-            fetch(apiUrl('/api/plugins/installed'), { headers: { 'x-arc-token': authToken } }),
-            fetch(apiUrl('/api/nodes/registry'), { headers: { 'x-arc-token': authToken }, cache: 'no-cache' })
+            fetch(apiUrl('/api/plugins/installed'), { headers: { 'x-arc-token': authToken }, cache: 'no-store' }),
+            fetch(apiUrl('/api/nodes/registry'), { headers: { 'x-arc-token': authToken }, cache: 'no-store' })
           ]);
           if (!pluginsResponse.ok || !registryResponse.ok) throw new Error('Could not refresh the workspace node catalog.');
           const [pluginsData, registry] = await Promise.all([pluginsResponse.json(), registryResponse.json()]);
@@ -5489,7 +5493,7 @@ export function App() {
               }
             }
             if (!pendingRemoteCollaborationActionsRef.current.size) {
-              window.clearTimeout(remoteCollaborationActionTimerRef.current);
+              window.cancelAnimationFrame(remoteCollaborationActionTimerRef.current);
               remoteCollaborationActionTimerRef.current = null;
             }
             setRemoteCollaborationActions((previous) => previous.filter((item) => item.userId !== userId
@@ -5903,6 +5907,10 @@ export function App() {
       return { ...nextTab, isDirty };
     }));
   }, [tabs, activeTabId, recordHistory]);
+  const reportTagGroupCreation = (isOpen) => sendCollaborationAction(
+    isOpen ? { kind: 'tag-group', operation: 'creating' } : { kind: 'idle' },
+    true
+  );
   const handleGraphArrowsChange = useCallback((nextArrows) => {
     const graph = tabs.find((tab) => tab.id === activeTabId);
     if (!graph) return;
@@ -5951,9 +5959,16 @@ export function App() {
     setNodeRenameDialog(null);
   };
 
+  useEffect(() => {
+    if (!nodeRenameDialog?.nodeId) return undefined;
+    sendCollaborationAction({ kind: 'node-edit', nodeId: nodeRenameDialog.nodeId, mode: 'rename' }, true);
+    return () => sendCollaborationAction({ kind: 'idle' }, true);
+  }, [nodeRenameDialog?.nodeId, sendCollaborationAction]);
+
   const openTagGroupDialog = async (nodeId = null, existingGroup = null, noteIds = []) => {
     const nodeIds = existingGroup ? [...(existingGroup.nodeIds || [])] : Array.isArray(nodeId) ? [...nodeId] : nodeId ? [nodeId] : [];
     const selectedNoteIds = existingGroup ? [...(existingGroup.noteIds || [])] : [...noteIds];
+    if (!existingGroup) reportTagGroupCreation(true);
     if (desktopMode) {
       try {
         const result = await showDesktopPrompt({
@@ -5968,13 +5983,20 @@ export function App() {
           noteIds: selectedNoteIds,
           notes: (activeGraph?.notes || []).map((note, index) => ({ id: note.id, text: String(note.text || `Note ${index + 1}`).split('\n')[0].slice(0, 48), createdBy: note.createdBy || 'Unknown' }))
         });
-        if (!result || typeof result !== 'object') return;
+        if (!result || typeof result !== 'object') {
+          if (!existingGroup) reportTagGroupCreation(false);
+          return;
+        }
         const validNodeIds = [...new Set(nodeIds)].filter((id) => activeNodes.some((node) => node.id === id));
         const validNoteIds = [...new Set(result.noteIds || [])].filter((id) => (activeGraph?.notes || []).some((note) => note.id === id));
-        if (!validNodeIds.length && !validNoteIds.length) return;
+        if (!validNodeIds.length && !validNoteIds.length) {
+          if (!existingGroup) reportTagGroupCreation(false);
+          return;
+        }
         const group = { id: existingGroup?.id || `tag_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, name: String(result.name || '').trim().slice(0, 48), color: result.color || TAG_GROUP_COLORS[0].value, nodeIds: validNodeIds, noteIds: validNoteIds };
         const currentGroups = activeGraph?.tagGroups || [];
         handleTagGroupsChange(existingGroup ? currentGroups.map((item) => item.id === group.id ? group : item) : [...currentGroups, group]);
+        if (!existingGroup) reportTagGroupCreation(false);
         return;
       } catch (error) {
         console.warn('[ARC] Native canvas section window is unavailable. Using the in app form.', error);
@@ -5999,6 +6021,7 @@ export function App() {
     const group = { id: tagGroupDialog?.id || `tag_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, name: name.slice(0, 48), color: tagGroupColor, nodeIds, noteIds };
     const currentGroups = activeGraph?.tagGroups || [];
     handleTagGroupsChange(tagGroupDialog?.id ? currentGroups.map((item) => item.id === group.id ? group : item) : [...currentGroups, group]);
+    if (!tagGroupDialog?.id) reportTagGroupCreation(false);
     setTagGroupDialog(null);
   };
 
@@ -10538,13 +10561,13 @@ export function App() {
   };
 
   const handlePluginsChanged = async () => {
-    const pluginsResponse = await fetch(apiUrl('/api/plugins/installed'), { headers: { 'x-arc-token': authToken } });
+    const pluginsResponse = await fetch(apiUrl('/api/plugins/installed'), { headers: { 'x-arc-token': authToken }, cache: 'no-store' });
     if (!pluginsResponse.ok) throw new Error(`Could not refresh installed plugins. Workspace returned HTTP ${pluginsResponse.status}.`);
     const pluginsData = await pluginsResponse.json();
     const installed = Array.isArray(pluginsData.plugins) ? pluginsData.plugins : [];
     const registryResponse = await fetch(apiUrl('/api/nodes/registry'), {
       headers: { 'x-arc-token': authToken },
-      cache: 'no-cache'
+      cache: 'no-store'
     });
     if (registryResponse.ok) {
       const registry = await registryResponse.json();
@@ -11002,6 +11025,7 @@ export function App() {
                   projectId={activeProjectId}
                   projectName={activeProjectName}
                   isActive={isTabActive}
+                  isStudioOpen={isTabActive && anyStudioOpenForActiveGraph}
                   focusRequest={isTabActive ? nodeFocusRequest : null}
                   followRequest={isTabActive ? followCollaboratorRequest : null}
                   onFollowComplete={isTabActive ? completeFollowCollaborator : () => {}}
@@ -11507,7 +11531,7 @@ export function App() {
       <Modal isOpen={Boolean(nodeRenameDialog)} onClose={() => setNodeRenameDialog(null)} title="Rename node" subtitle="This name is saved with this graph." icon={FileCode2} footer={<><Button variant="secondary" onClick={() => setNodeRenameDialog(null)}>Cancel</Button><Button onClick={saveNodeRename}>Rename</Button></>}>
         <form onSubmit={saveNodeRename}><TextInput label="Node name" placeholder={nodeRenameDialog?.fallback || 'Node'} value={nodeRenameValue} maxLength={64} autoFocus onChange={(event) => setNodeRenameValue(Array.from(event.target.value).slice(0, 64).join(''))} /></form>
       </Modal>
-      <Modal isOpen={Boolean(tagGroupDialog)} onClose={() => setTagGroupDialog(null)} title={tagGroupDialog?.id ? 'Edit canvas section' : 'Create canvas section'} subtitle="Group related nodes with a colored frame." icon={FolderTree} footer={<><Button variant="secondary" onClick={() => setTagGroupDialog(null)}>Cancel</Button><Button onClick={saveTagGroup}>{tagGroupDialog?.id ? 'Save section' : 'Create section'}</Button></>}>
+      <Modal isOpen={Boolean(tagGroupDialog)} onClose={() => { if (!tagGroupDialog?.id) reportTagGroupCreation(false); setTagGroupDialog(null); }} title={tagGroupDialog?.id ? 'Edit canvas section' : 'Create canvas section'} subtitle="Group related nodes with a colored frame." icon={FolderTree} footer={<><Button variant="secondary" onClick={() => { if (!tagGroupDialog?.id) reportTagGroupCreation(false); setTagGroupDialog(null); }}>Cancel</Button><Button onClick={saveTagGroup}>{tagGroupDialog?.id ? 'Save section' : 'Create section'}</Button></>}>
         <form className="canvas-tag-group-form" onSubmit={saveTagGroup}>
           <TextInput label="Section name" placeholder="e.g. Ticket creation" value={tagGroupName} maxLength={48} autoFocus error={tagGroupError} onChange={(event) => { setTagGroupName(event.target.value); setTagGroupError(''); }} />
           <span className="field-label">Color</span>
