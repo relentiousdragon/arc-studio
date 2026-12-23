@@ -33,6 +33,7 @@ const HTTP_METHOD_OPTIONS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'O
 const DOCK_TAB_ORDER = ['console', 'simulator', 'tests', 'hub'];
 const DEBUG_DOCK_TAB_ORDER = ['console', 'simulator', 'tests', 'debug', 'theme', 'hub'];
 const DOCK_RESIZE_CAPTURE_RELEASE_MS = 199;
+const DOCK_TOUCH_CLOSE_HEIGHT = 140; // son
 
 const EMPTY_DEBUG_VALUES = [];
 //
@@ -697,21 +698,46 @@ export function ControlDock({
   useEffect(() => {
     if (!isResizing) return undefined;
     const onMove = (event) => {
+      const resize = resizeRef.current;
+      if (event.pointerId !== resize.pointerId) return;
       const scale = getArcUiScale();
       const availableHeight = (window.visualViewport?.height || window.innerHeight) / scale;
-      const next = clamp(resizeRef.current.height + (resizeRef.current.y - event.clientY) / scale, 180, Math.min(availableHeight - 100, 620));
+      const minimum = resize.pointerType === 'touch' ? 45 : 180;
+      const maximum = Math.max(minimum, Math.min(availableHeight - 100, 620));
+      const next = clamp(resize.height + (resize.y - event.clientY) / scale, minimum, maximum);
       dockHeightRef.current = next;
       if (next > 180) lastExpandedDockHeightRef.current = next;
       setDockHeight(next);
     };
-    const onUp = () => {
+    const finishResize = (event, allowTouchClose) => {
+      const resize = resizeRef.current;
+      if (event.pointerId !== resize.pointerId) return;
+      const next = dockHeightRef.current;
+      if (allowTouchClose && resize.pointerType === 'touch' && next < DOCK_TOUCH_CLOSE_HEIGHT) {
+        const restoreHeight = clamp(lastExpandedDockHeightRef.current, 180, 620);
+        dockHeightRef.current = restoreHeight;
+        setDockHeight(restoreHeight);
+        setIsOpen(false);
+      } else {
+        const restoredHeight = clamp(next, 180, 620);
+        dockHeightRef.current = restoredHeight;
+        setDockHeight(restoredHeight);
+      }
       setIsResizing(false);
-      writeAppStorage('arc_dock_height', String(dockHeight));
+      resizeRef.current.pointerId = null;
+      writeAppStorage('arc_dock_height', String(dockHeightRef.current));
     };
+    const onUp = (event) => finishResize(event, true);
+    const onCancel = (event) => finishResize(event, false);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    return () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
-  }, [isResizing, dockHeight]);
+    window.addEventListener('pointercancel', onCancel);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+  }, [isResizing]);
 
   useEffect(() => {
     const dock = dockRef.current;
@@ -1798,7 +1824,7 @@ export function ControlDock({
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
-    resizeRef.current = { y: event.clientY, height: dockHeightRef.current };
+    resizeRef.current = { y: event.clientY, height: dockHeightRef.current, pointerId: event.pointerId, pointerType: event.pointerType };
     setIsResizing(true);
   };
 
@@ -1812,7 +1838,7 @@ export function ControlDock({
   };
 
   const handleDockHeaderClick = (event) => {
-    if (event.detail !== 3 || !(event.target instanceof Element) || event.target.closest('.dock-tabs, button, a, input, select, textarea')) return;
+    if (event.detail !== 3 || !(event.target instanceof Element) || event.target.closest('button, a, input, select, textarea')) return;
     setIsOpen(false);
   };
 
@@ -1869,7 +1895,7 @@ export function ControlDock({
   return (
     <>
     <section ref={dockRef} className={`control-dock ${isOpen ? 'is-open' : ''} ${isResizing ? 'is-resizing' : ''}`} style={{ '--dock-height': `${dockHeightRef.current}px`, height: isOpen ? `${dockHeightRef.current}px` : '45px' }} aria-label="Control dock">
-      {isOpen && <div className={`dock-resize-handle ${isLocked ? 'is-disabled' : ''}`} onPointerDown={beginResize} onDoubleClick={toggleDockSize} title={isLocked ? 'Canvas is locked' : 'Drag to resize · double-click to toggle size'}><span /></div>}
+      {isOpen && <div className={`dock-resize-handle ${isLocked ? 'is-disabled' : ''}`} onPointerDown={beginResize} onDoubleClick={toggleDockSize} title={isLocked ? 'Canvas is locked' : 'Drag to resize or pull down to close · double-click to toggle size'}><span /></div>}
       <header className="dock-header" onClick={handleDockHeaderClick}>
         <nav className="dock-tabs" aria-label="Control panels">
           <DockTab tabId="console" active={isOpen && activeTab === 'console'} onClick={() => consolePopupRoot ? closeConsolePopup() : openTab('console')} icon={Terminal} label="Console" count={logs.length} />
