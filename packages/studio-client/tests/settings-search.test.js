@@ -9,6 +9,7 @@ test('settings search targets are unique and resolve to editor controls', () => 
   const items = getEditorSettingsSearchItems({ desktopMode: true, localWorkspace: true, passkeysSupported: true, cursorTrailAvailable: true });
   const ids = items.map((item) => item.id);
   assert.equal(new Set(ids).size, ids.length);
+  assert.ok(items.some(({ targetId }) => targetId === 'node-abstraction'));
   for (const item of items.filter(({ targetId }) => !targetId.startsWith('shortcut-'))) {
     assert.ok(
       settingsSource.includes(`searchId="${item.targetId}"`) || settingsSource.includes(`data-setting-id="${item.targetId}"`),
