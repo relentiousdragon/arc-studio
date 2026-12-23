@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mergeRemoteCollaborationActions } from '../src/core/collaborationActions.js';
+import { clearRemoteCollaborationRevisions, mergeRemoteCollaborationActions } from '../src/core/collaborationActions.js';
 
 test('remote action batches keep the newest action per collaborator', () => {
   const current = [{ userId: 'one', projectId: 'p', graphId: 'g', action: { kind: 'cursor', x: 1 } }];
@@ -19,4 +19,19 @@ test('remote action batches ignore actions from another room', () => {
     { userId: 'two', projectId: 'other', graphId: 'g' },
     { userId: 'three', projectId: 'p', graphId: 'other' }
   ], 'p', 'g'), current);
+});
+
+test('room snapshots can replay the latest collaborator actions after returning to a graph', () => {
+  const revisions = new Map([
+    ['p:g:one', 5],
+    ['p:other:two', 7],
+    ['other:g:three', 9]
+  ]);
+
+  clearRemoteCollaborationRevisions(revisions, 'p', 'g');
+
+  assert.deepEqual([...revisions], [
+    ['p:other:two', 7],
+    ['other:g:three', 9]
+  ]);
 });
