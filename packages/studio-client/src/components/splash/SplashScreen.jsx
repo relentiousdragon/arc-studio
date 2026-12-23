@@ -609,7 +609,7 @@ export function SplashScreen({
         if (!data.replacementPending) break;
         replacementRequestId = data.requestId || replacementRequestId;
         setSessionReplacementPending(true);
-        arcEvents.emit('toast:notify', { id: 'arc-login-session-wait', title: 'Please wait', message: 'Signing out the other session.', type: 'info', loading: true, persistent: true });
+        arcEvents.emit('toast:notify', { id: 'arc-login-session-wait', title: 'Please wait', message: 'Signing out the other session.', type: 'info', loading: true, persistent: true, dismissible: false });
         await new Promise((resolve) => window.setTimeout(resolve, Math.max(250, Number(data.retryAt) - Date.now() + 150)));
       } while (!controller.signal.aborted);
       arcEvents.emit('toast:notify', { id: 'arc-login-session-wait', title: '', message: '', type: 'info', duration: 1, persistent: false });
@@ -729,7 +729,7 @@ export function SplashScreen({
         rememberMe: false,
         onReplacementPending: () => {
           setSessionReplacementPending(true);
-          arcEvents.emit('toast:notify', { id: 'arc-login-session-wait', title: 'Please wait', message: 'Signing out the other session.', type: 'info', loading: true, persistent: true });
+          arcEvents.emit('toast:notify', { id: 'arc-login-session-wait', title: 'Please wait', message: 'Signing out the other session.', type: 'info', loading: true, persistent: true, dismissible: false });
         }
       });
       rememberSignedInWebUser(result.user);
